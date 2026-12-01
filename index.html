@@ -1744,10 +1744,16 @@ function Finance() {
   }, { sIva: 0, cIva: 0 });
   const _avenca = clientes.reduce(function(acc, c) {
     if (c.cliente_principal_id || c.excluir_financeiro === true || c.tipo_faturacao !== "mensal") return acc;
-    var base = parseFloat(c.valor_visita) || 0;
-    var hoje = base * _propMesG;                       // avença ganha até hoje (=base nos meses fechados)
+    // A avença ganha-se fazendo as visitas, não com o calendário a andar. Mesma regra da margem por
+    // cliente ("conta só as visitas feitas, para bater com o custo"), para os dois ecrãs darem o mesmo.
+    // A aba Faturação conta a avença inteira de propósito: essa responde a "o que vou emitir", não a "o que ganhei".
+    var base = avencaGrupo(c);
+    var totVis = nVisitasMesGrupo(c, monthJobsAll);
+    var feitas = jobsDoGrupo(c, monthJobs).length;
+    var fr = totVis > 0 ? Math.min(1, feitas / totVis) : 0;
+    var hoje = base * fr;
     acc.sIva += hoje; acc.cIva += aplicaIva(hoje, c.iva_type); acc.pg += pagoMesComIva(c.id, mesActualStr);
-    var resto = base * (1 - _propMesG);                // resto da avença do mês = previsão
+    var resto = base - hoje;                           // o que falta do mês = previsão
     acc.agSem += resto; acc.agCom += aplicaIva(resto, c.iva_type);
     return acc;
   }, { sIva: 0, cIva: 0, pg: 0, agSem: 0, agCom: 0 });
