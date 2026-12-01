@@ -504,7 +504,7 @@ function localDateStr(d) {
 const today = localDateStr();
 const DAY_LABELS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sab", "Dom"];
 const DAYS = ["Segunda-feira", "Ter\xE7a-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira"];
-const FERIADOS_NACIONAIS = ["2026-01-01", "2026-04-03", "2026-04-05", "2026-04-25", "2026-05-01", "2026-06-04", "2026-06-10", "2026-08-15", "2026-10-05", "2026-11-01", "2026-12-01", "2026-12-08", "2026-12-25", "2027-01-01", "2027-04-25", "2027-05-01", "2027-06-10", "2027-08-15", "2027-10-05", "2027-11-01", "2027-12-01", "2027-12-08", "2027-12-25"];
+const FERIADOS_NACIONAIS = ["2026-01-01", "2026-04-03", "2026-04-05", "2026-04-25", "2026-05-01", "2026-06-04", "2026-06-10", "2026-08-15", "2026-10-05", "2026-11-01", "2026-12-01", "2026-12-08", "2026-12-25", "2027-01-01", "2027-03-26", "2027-03-28", "2027-04-25", "2027-05-01", "2027-05-27", "2027-06-10", "2027-08-15", "2027-10-05", "2027-11-01", "2027-12-01", "2027-12-08", "2027-12-25"];
 function isFeriado(dateStr) {
   return FERIADOS_NACIONAIS.indexOf(dateStr) !== -1;
 }
@@ -595,14 +595,17 @@ function diasComSubsidioAlim(emp, absData, refDate) {
       d.setDate(d.getDate() + 1);
     }
   });
-  return Math.max(0, diasUteis - feriados - ausencias);
+  // calcDiasUteisMes já exclui feriados; subtraí-los outra vez contava-os a dobrar.
+  return Math.max(0, diasUteis - ausencias);
 }
 function calcDiasUteisMes(refDate) {
+  // Dia útil = dia de semana que não seja feriado. Antes só excluía sábados e domingos,
+  // o que inflacionava o denominador de todas as contas proporcionais (Dezembro dava 23 em vez de 20).
   var count = 0;
   var d = new Date(refDate.getFullYear(), refDate.getMonth(), 1);
   while (d.getMonth() === refDate.getMonth()) {
     var dow = d.getDay();
-    if (dow !== 0 && dow !== 6) count++;
+    if (dow !== 0 && dow !== 6 && !isFeriado(localDateStr(d))) count++;
     d.setDate(d.getDate() + 1);
   }
   return count;
@@ -1713,7 +1716,7 @@ function Finance() {
   var _diasUteisMesG = calcDiasUteisMes(now);
   var _mStartG = new Date(now.getFullYear(), now.getMonth(), 1);
   var _diasPassG = 0; var _dG = new Date(_mStartG);
-  while (_dG <= now) { if (_dG.getDay() !== 0 && _dG.getDay() !== 6) _diasPassG++; _dG.setDate(_dG.getDate() + 1); }
+  while (_dG <= now) { if (_dG.getDay() !== 0 && _dG.getDay() !== 6 && !isFeriado(localDateStr(_dG))) _diasPassG++; _dG.setDate(_dG.getDate() + 1); }
   var _propMesG = _diasUteisMesG > 0 ? _diasPassG / _diasUteisMesG : 1;
   var nowStr = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
   // ─── RECEITA — FONTE ÚNICA ───────────────────────────────────────────────
