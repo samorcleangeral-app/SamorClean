@@ -2481,9 +2481,18 @@ function Finance() {
   });
 
   // Total horas de todos os serviços concluídos do mês (horas × equipa), excluindo projectos de valor fixo
+  // Horas que contam para o CUSTO: as picadas quando existem e sao credíveis, o agendado quando nao ha.
+  // Tem de ser a MESMA regra aqui e em cada cliente, senao o rateio das despesas deixa de somar 100%.
+  function horasCustoJob(j) {
+    if (j.check_in && j.check_out) {
+      var hp = horasReais(j.check_in, j.check_out);
+      if (hp > 0 && hp <= 14) return hp;
+    }
+    return horasReais(j.t1, j.t2);
+  }
   var totalHorasMes = monthJobs.reduce(function(s, j) {
     if (clientesOrcamento[j.client_id]) return s;
-    var horas = horasReais(j.t1, j.t2);
+    var horas = horasCustoJob(j);
     return s + horas * ((j.team || []).length || 1);
   }, 0);
 
@@ -2514,10 +2523,8 @@ function Finance() {
     jobs.forEach(function(j) {
       var horas = horasReais(j.t1, j.t2);
       var teamSize = (j.team || []).length || 1;
-      horasCliente += horas * teamSize;
-      // Horas efectivamente picadas. SO INFORMATIVO: nao entram no custo nem no rateio, porque cerca de
-      // um quarto dos servicos nao tem picagem completa e isso estragaria a margem de quem nao pica.
-      // Guarda-se tambem o agendado do mesmo subconjunto, senao a comparacao sairia torta.
+      var horasCusto = horasCustoJob(j);
+      horasCliente += horasCusto * teamSize;
       if (j.check_in && j.check_out) {
         var hp = horasReais(j.check_in, j.check_out);
         if (hp > 0 && hp <= 14) { horasPicadas += hp * teamSize; horasAgendComPic += horas * teamSize; jobsPicados++; }
@@ -2526,7 +2533,7 @@ function Finance() {
         var empObj = emps.find(function(x) { return x.id === eid; });
         if (empObj) {
           var ch = custoHoraAlocadaMap[empObj.id] || 0;
-          if (ch > 0) custoMO += ch * horas;
+          if (ch > 0) custoMO += ch * horasCusto;
           else semCustoIds[eid] = empObj.name || eid;
         }
       });
@@ -2538,7 +2545,8 @@ function Finance() {
     var margem = receita - custoTotal;
     var margemPct = receita > 0 ? Math.round(margem / receita * 100) : 0;
     return { name: c.name, receita: receita, custoMO: custoMO, custosOp: custosOp, custoTotal: custoTotal, margem: margem, margemPct: margemPct, jobs: jobs.length, isOrcamento: isOrcamentoCliente, horasCliente: horasCliente,
-      horasPicadas: horasPicadas, horasAgendComPic: horasAgendComPic, jobsPicados: jobsPicados, horasEstimadas: parseFloat(c.horas_estimadas_obra) || 0, semCusto: semCusto };
+      horasPicadas: horasPicadas, horasAgendComPic: horasAgendComPic, jobsPicados: jobsPicados,
+      pph: parseFloat(c.price_per_hour) || 0, horasEstimadas: parseFloat(c.horas_estimadas_obra) || 0, semCusto: semCusto };
   }).filter(Boolean).sort(function(a, b) { return b.receita - a.receita; });
   var jobsJanelaLive = last6Months.filter(function(j) { return mesesLiveView[j.date.slice(0, 7)]; });
   var despesasJanelaLive = (despCatPer || []).reduce(function(s, d) { return mesesLiveView[(d.data || "").slice(0, 7)] ? s + (parseFloat(d.valor) || 0) : s; }, 0);
@@ -3328,8 +3336,9 @@ function Finance() {
                 var pi = c.horasPicadas / c.jobsPicados;
                 if (ag <= 0 || pi <= 0) return null;
                 var valVisita = c.receita / c.jobs;
-                var contratado = valVisita / ag;
+                var contratado = parseFloat(c.pph) || 0;
                 var efect = valVisita / pi;
+                var cobertura = Math.round(c.jobsPicados / c.jobs * 100);
                 var desvioT = Math.round((pi - ag) / ag * 100);
                 var corE = pi <= ag * 0.90 ? { bg: "#E5F4E4", fg: "#166534" }
                          : pi <= ag * 1.05 ? { bg: "#EFF6FF", fg: "#1D4ED8" }
@@ -3341,10 +3350,12 @@ function Finance() {
                     /* @__PURE__ */ React.createElement("span", null,
                       "agendado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(ag), "h"),
                       " \xB7 picado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(pi), "h"),
-                      " ", /* @__PURE__ */ React.createElement("b", { style: { color: corE.fg } }, (desvioT > 0 ? "+" : "") + desvioT + "%")
+                      " ", /* @__PURE__ */ React.createElement("b", { style: { color: corE.fg } }, (desvioT > 0 ? "+" : "") + desvioT + "%"),
+                      cobertura < 70 ? /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontSize: 9.5, color: "#B45309", marginTop: 2 } },
+                        "picagem em s\xF3 ", cobertura, "% dos servi\xE7os") : null
                     ),
                     /* @__PURE__ */ React.createElement("span", { style: { background: corE.bg, color: corE.fg, borderRadius: 7, padding: "3px 9px", fontWeight: 800, whiteSpace: "nowrap" } },
-                      num(efect), " \u20AC/h de ", num(contratado))
+                      num(efect), " \u20AC/h", contratado > 1 ? " de " + num(contratado) : "")
                   )
                 );
               })(),
