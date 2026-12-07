@@ -9020,6 +9020,9 @@ async function encolherFoto(file) {
 // depois diz que esta feita. Uma copia que falhe em silencio e pior do que nenhuma.
 const COPIA_LISTA_FIXA = ["ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
 var SC_LALF_CACHE = "SC_LALF_CACHE_V1";
+// Ultimo aviso de marcacao recusada. Serve para nao encher o ecra de avisos
+// quando se marca ou desmarca uma zona inteira e o servidor recusa todos.
+var SC_LALF_ULTIMO_AVISO = 0;
 function lalfSemAcentos(t) {
   try { return (t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, ""); }
   catch (e) { return (t || "").toLowerCase(); }
@@ -15373,22 +15376,38 @@ function ChecklistLALF(props) {
       var nomeOutro = empsMap[jaMarcado.por] ? empsMap[jaMarcado.por].name : "outro colega";
       if (!window.confirm("Este passo j\xE1 foi marcado por " + nomeOutro + ". Queres marcar na mesma?")) return;
     }
+    var estadoAnterior = marcacoes[chave];
     setMarcacoes(function(p) {
       var u = Object.assign({}, p);
-      if (novoEstado) u[chave] = { feito: true, por: empId };
-      else delete u[chave];
+      u[chave] = { feito: !!novoEstado, por: empId };
       return u;
     });
     try {
-      if (novoEstado) {
-        await fetch(SUPABASE_URL + "/rest/v1/checklist_lalf_marcacoes", {
-          method: "POST", headers: Object.assign({}, dbHeaders(), { "Prefer": "resolution=merge-duplicates" }),
-          body: JSON.stringify({ servico_id: job.id, client_id: job.client_id, zona: zona, passo: passo, feito: true, funcionario_id: empId })
-        });
-      } else {
-        await fetch(SUPABASE_URL + "/rest/v1/checklist_lalf_marcacoes?servico_id=eq." + encodeURIComponent(job.id) + "&zona=eq." + encodeURIComponent(zona) + "&passo=eq." + encodeURIComponent(passo), { method: "DELETE", headers: dbHeaders() });
+      // Balcao no servidor: o portal nao escreve na tabela, pede a funcao.
+      // Desmarcar grava feito=false em vez de apagar, por isso fica o rasto
+      // de quem marcou e de quem desmarcou. (7/Dez/2026)
+      var resp = await fetch(SUPABASE_URL + "/rest/v1/rpc/lalf_marcar", {
+        method: "POST", headers: dbHeaders(),
+        body: JSON.stringify({ p_dados: {
+          servico_id: job.id, client_id: job.client_id, zona: zona,
+          passo: passo, feito: !!novoEstado, funcionario_id: empId } })
+      });
+      // O fetch nao estoira com um 400: tem de se olhar para a resposta.
+      if (!resp.ok) throw new Error("o servidor recusou (" + resp.status + ")");
+    } catch (e) {
+      console.warn("marcar passo:", e);
+      // Nao ficou guardado: desfazer o visto, senao o ecra mostrava uma coisa
+      // e a base de dados tinha outra.
+      setMarcacoes(function(p) {
+        var u = Object.assign({}, p);
+        if (estadoAnterior) u[chave] = estadoAnterior; else delete u[chave];
+        return u;
+      });
+      if (Date.now() - SC_LALF_ULTIMO_AVISO > 4000) {
+        SC_LALF_ULTIMO_AVISO = Date.now();
+        window.alert("N\xE3o consegui guardar essa marca\xE7\xE3o. Tenta outra vez; se continuar, avisa a ger\xEAncia.");
       }
-    } catch (e) { console.warn("marcar passo:", e); }
+    }
   }
   function zonaCompleta(zona) { return LALF_GUIAO.every(function(g) { return estaMarcado(zona, g.passo); }); }
   async function marcarZonaToda(zona, novoEstado) {
