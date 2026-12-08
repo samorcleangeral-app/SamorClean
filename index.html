@@ -16965,6 +16965,22 @@ function ClientPortal(props) {
         // que aconteceu. Perguntar outra vez no checkout ensina a escrever qualquer
         // coisa para passar a frente — e ai a justificacao deixa de valer. (8/Dez/2026)
         var temPlano = !!(planoCliente && planoCliente.zonas && planoCliente.zonas.length);
+        // Com plano: nao se bloqueia a saida (ja se pergunta zona a zona, no momento),
+        // mas se ficarem zonas sem fecho e sem ajuste, fica registado para a gestao
+        // ir ver. O alarme do inicio le o checklist_incomplete. (8/Dez/2026)
+        var zonasEmFalta = 0;
+        if (temPlano) {
+          try {
+            var rz = await Promise.all([
+              db.list("checklist_lalf_marcacoes", "?select=passo,zona&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true"),
+              db.list("plano_ajustes", "?select=zona&servico_id=eq." + encodeURIComponent(job.id))
+            ]);
+            var resolvidas = {};
+            (rz[0] || []).forEach(function(mm) { if (mm.passo === "fecho" && mm.zona) resolvidas[mm.zona] = true; });
+            (rz[1] || []).forEach(function(aj) { if (aj.zona) resolvidas[aj.zona] = true; });
+            zonasEmFalta = planoCliente.zonas.filter(function(z) { return !resolvidas[z.zona]; }).length;
+          } catch (e) { console.warn("verificar zonas do plano:", e); }
+        }
         if (zonasLalf && Array.isArray(zonasLalf) && !justificacao && !temPlano) {
           try {
             var marcs = await db.list("checklist_lalf_marcacoes", "?select=id,passo&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true");
@@ -16983,7 +16999,7 @@ function ClientPortal(props) {
         }
         const time = (/* @__PURE__ */ new Date()).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
         const patch = { check_out: time, status: "completed" };
-        if (!checklistComplete) patch.checklist_incomplete = true;
+        if (!checklistComplete || zonasEmFalta > 0) patch.checklist_incomplete = true;
         if (justificacao) {
           patch.lalf_incompleto_justif = justificacao;
           try {
@@ -17015,7 +17031,7 @@ function ClientPortal(props) {
           /* @__PURE__ */ React.createElement(ChecklistPlano, {
             job: job, empId: currentEmp ? currentEmp.id : null, empsMap: empsMapTeam,
             zonasPlano: planoCliente.zonas, itens: planoCliente.itens,
-            onTerminar: function() { setChecklistJob(null); doCheckout(); }
+            onTerminar: function() { setChecklistJob(null); }
           }));
       }
       return /* @__PURE__ */ React.createElement("div", { onClick: async function(e) {
