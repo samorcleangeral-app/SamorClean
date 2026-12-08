@@ -14702,9 +14702,18 @@ function Employee(props) {
       (rows || []).forEach(function(e) { em[e.id] = e; });
       setEmpsMapTeam(em);
     });
-    db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null").then(function(rows) {
+    Promise.all([
+      db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null"),
+      db.list("plano_zonas", "?select=client_id,zona&ativo=is.true&order=ordem")
+    ]).then(function(res) {
       var lalfMap = {};
-      (rows || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
+      (res[0] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
+      // Um cliente com plano novo tem checklist_lalf a null. As zonas do plano
+      // contam na mesma, senao a checklist nunca abria para ele. (8/Dez/2026)
+      (res[1] || []).forEach(function(z) {
+        if (!lalfMap[z.client_id]) lalfMap[z.client_id] = [];
+        if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
+      });
       setChecklistLalfMap(lalfMap);
     });
   }, []);
@@ -15613,7 +15622,10 @@ function phDevidaHoje(item, ultimaIso) {
   if (!item || item.frequencia === "visita") return null;
   var periodo = PH_PERIODO[item.frequencia];
   if (!periodo) return null;
-  var d = phDias(ultimaIso);
+  // Sem historico, conta-se a partir do dia em que a tarefa entrou no plano.
+  // Senao, na primeira visita o plano inteiro aparecia devido de uma vez —
+  // 39 tarefas extra numa noite, que e o contrario do que isto serve. (8/Dez/2026)
+  var d = phDias(ultimaIso || item.desde);
   if (d == null) return { atraso: false, dias: null };
   if (d < periodo) return null;
   return { atraso: d >= Math.round(periodo * 1.5), dias: d };
@@ -16439,12 +16451,18 @@ function ClientPortal(props) {
       db.list("servicos", "?select=*&date=eq." + today + "&order=t1"),
       db.list("client_notes", "?select=*&partilhada=is.true&servicos_restantes=gt.0&expires_at=gte." + nowStr),
       db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null"),
-      db.list("funcionarios", "?select=id,name")
+      db.list("funcionarios", "?select=id,name"),
+      db.list("plano_zonas", "?select=client_id,zona&ativo=is.true&order=ordem")
     ]).then(function(results) {
       const rows = results[0] || [];
       const notas = results[1] || [];
       var lalfMap = {};
       (results[2] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
+      // As zonas do plano contam como zonas, para a checklist abrir nesses clientes.
+      (results[4] || []).forEach(function(z) {
+        if (!lalfMap[z.client_id]) lalfMap[z.client_id] = [];
+        if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
+      });
       setChecklistLalfMap(lalfMap);
       var em = {};
       (results[3] || []).forEach(function(e) { em[e.id] = e; });
