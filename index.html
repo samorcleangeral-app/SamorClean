@@ -14709,9 +14709,12 @@ function Employee(props) {
       var lalfMap = {};
       (res[0] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
       // Um cliente com plano novo tem checklist_lalf a null. As zonas do plano
-      // contam na mesma, senao a checklist nunca abria para ele. (8/Dez/2026)
+      // contam na mesma, senao a checklist nunca abria para ele. E quando ha
+      // plano, o plano MANDA: substitui a lista antiga em vez de se somar a ela,
+      // senao a valvula do checkout esperaria mais fechos do que ha zonas.
+      var __comPlano = {};
       (res[1] || []).forEach(function(z) {
-        if (!lalfMap[z.client_id]) lalfMap[z.client_id] = [];
+        if (!__comPlano[z.client_id]) { lalfMap[z.client_id] = []; __comPlano[z.client_id] = true; }
         if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
       });
       setChecklistLalfMap(lalfMap);
@@ -16458,9 +16461,10 @@ function ClientPortal(props) {
       const notas = results[1] || [];
       var lalfMap = {};
       (results[2] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
-      // As zonas do plano contam como zonas, para a checklist abrir nesses clientes.
+      // As zonas do plano contam como zonas, e substituem a lista antiga quando existem.
+      var __comPlano2 = {};
       (results[4] || []).forEach(function(z) {
-        if (!lalfMap[z.client_id]) lalfMap[z.client_id] = [];
+        if (!__comPlano2[z.client_id]) { lalfMap[z.client_id] = []; __comPlano2[z.client_id] = true; }
         if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
       });
       setChecklistLalfMap(lalfMap);
