@@ -15637,6 +15637,7 @@ function phDevidaHoje(item, ultimaIso) {
   return { atraso: d >= Math.round(periodo * 1.5), dias: d };
 }
 
+var PH_MOTIVO_LBL = { nao_consegui: "n\u00E3o conseguiu", faltou_material: "faltou material", demorei_mais: "demorou mais", zona_ocupada: "zona ocupada", outro: "outro motivo" };
 var PH_MOTIVOS = [
   ["nao_consegui", "Não consegui fazer"],
   ["faltou_material", "Faltou produto ou material"],
@@ -15664,6 +15665,7 @@ function ChecklistPlano(props) {
   const [aberta, setAberta] = useState(null);
   const [contactos, setContactos] = useState({});
   const [ajuste, setAjuste] = useState(null);
+  const [ajustados, setAjustados] = useState({});
   const [minimizado, setMinimizado] = useState({});
   const [tick, setTick] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -15676,8 +15678,12 @@ function ChecklistPlano(props) {
   useEffect(function() {
     Promise.all([
       db.list("checklist_lalf_marcacoes", "?select=*&servico_id=eq." + encodeURIComponent(job.id)),
-      db.list("checklist_lalf_marcacoes", "?select=plano_item_id,passo,marcado_em&client_id=eq." + encodeURIComponent(job.client_id) + "&feito=is.true&plano_item_id=not.is.null&order=marcado_em.desc&limit=600")
+      db.list("checklist_lalf_marcacoes", "?select=plano_item_id,passo,marcado_em&client_id=eq." + encodeURIComponent(job.client_id) + "&feito=is.true&plano_item_id=not.is.null&order=marcado_em.desc&limit=600"),
+      db.list("plano_ajustes", "?select=zona,motivo&servico_id=eq." + encodeURIComponent(job.id))
     ]).then(function(r) {
+      var aj = {};
+      (r[2] || []).forEach(function(x) { if (x.zona) aj[x.zona] = x.motivo; });
+      setAjustados(aj);
       var m = {};
       (r[0] || []).forEach(function(x) { m[x.zona + "|" + x.passo] = { feito: x.feito, por: x.funcionario_id, em: x.marcado_em }; });
       setMarcacoes(m);
@@ -15738,6 +15744,7 @@ function ChecklistPlano(props) {
         body: JSON.stringify({ servico_id: job.id, client_id: job.client_id, zona: zona || null, funcionario_id: empId, motivo: motivo, nota: nota || null })
       });
       if (!r.ok) throw new Error(r.status);
+      if (zona) setAjustados(function(p) { var u = Object.assign({}, p); u[zona] = motivo; return u; });
       setAjuste(null);
       window.alert("Enviado. A gerência vê isto e responde.");
     } catch (e) {
@@ -15756,7 +15763,10 @@ function ChecklistPlano(props) {
     }).filter(Boolean);
   };
 
+  // Uma zona resolve-se de duas maneiras: fechada, ou com o motivo registado.
+  // Sem isto, uma zona que nao deu prendia a visita inteira. (8/Dez/2026)
   var porFazer = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho"); });
+  var porResolver = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho") && !ajustados[z.zona]; });
   var minutosQueFaltam = porFazer.reduce(function(s, z) { return s + (parseInt(z.minutos, 10) || 0); }, 0);
 
   // ── estilos, na linguagem da maqueta aprovada ──
@@ -15957,7 +15967,8 @@ function ChecklistPlano(props) {
             React.createElement("div", { style: { fontSize: 15.5, fontWeight: 700, color: fechada ? "#4B7A55" : "#143055" } }, z.zona),
             React.createElement("div", { style: { fontSize: 12.5, color: "#94A3B8", marginTop: 3 } },
               fechada ? ("feita" + (gastou ? " em " + gastou : "") + (quem(z.zona, "fecho") ? " · " + quem(z.zona, "fecho") : ""))
-                      : (abertaJa ? ("aberta às " + (ini ? new Date(ini).toTimeString().slice(0, 5) : "")) : "por fazer")),
+                      : (ajustados[z.zona] ? ("por fazer · " + (PH_MOTIVO_LBL[ajustados[z.zona]] || ajustados[z.zona]))
+                      : (abertaJa ? ("aberta às " + (ini ? new Date(ini).toTimeString().slice(0, 5) : "")) : "por fazer"))),
             selo ? React.createElement("span", { style: { display: "inline-block", marginTop: 5, fontSize: 11, fontWeight: 800, color: "#1F7A3D", background: "#E4F3E6", borderRadius: 7, padding: "4px 9px" } }, selo) : null),
           (nExtras && !fechada) ? React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: "#B06D12", background: "#FFF5E8", borderRadius: 7, padding: "5px 9px" } }, "+" + nExtras) : null,
           z.minutos ? React.createElement("span", { style: { fontSize: 12.5, fontWeight: 700, color: fechada ? "#1F7A3D" : "#7B8A9C", background: fechada ? "#E4F3E6" : "#F1F5F9", borderRadius: 7, padding: "5px 10px" } }, fechada ? "✓" : (z.minutos + " min")) : null,
@@ -15971,11 +15982,18 @@ function ChecklistPlano(props) {
               minutosQueFaltam ? React.createElement("span", null, " · cerca de ", React.createElement("b", { style: { color: "#143055" } }, phMinutos(minutosQueFaltam * 60000))) : null)),
 
       onTerminar ? React.createElement("button", {
-        style: porFazer.length === 0 ? Object.assign({}, btnP, { background: "#16A34A" }) : btnOff,
-        disabled: porFazer.length !== 0,
-        onClick: function() { if (porFazer.length === 0) onTerminar(); }
+        style: porResolver.length === 0 ? Object.assign({}, btnP, { background: "#16A34A" }) : btnOff,
+        disabled: porResolver.length !== 0,
+        onClick: function() {
+          if (porResolver.length !== 0) return;
+          var comMotivo = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho") && ajustados[z.zona]; });
+          if (comMotivo.length && !window.confirm(comMotivo.length + (comMotivo.length === 1 ? " zona fica por fazer, com motivo registado." : " zonas ficam por fazer, com motivo registado.") + "\n\nTerminar a visita?")) return;
+          onTerminar();
+        }
       }, "Terminar visita",
-         porFazer.length !== 0 ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "faltam " + porFazer.length + (porFazer.length === 1 ? " zona" : " zonas")) : null) : null,
+         porResolver.length !== 0
+           ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "faltam " + porResolver.length + (porResolver.length === 1 ? " zona" : " zonas"))
+           : (porFazer.length ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4, color: "rgba(255,255,255,.75)" } }, porFazer.length + (porFazer.length === 1 ? " zona por fazer, com motivo" : " zonas por fazer, com motivo")) : null)) : null,
 
       React.createElement("button", { style: btnA, onClick: function() { setAjuste({ zona: null }); } }, "Alguma coisa não deu?  Pedir ajuste")));
 }
@@ -16943,7 +16961,11 @@ function ClientPortal(props) {
       }
       async function doCheckout(justificacao) {
         var zonasLalf = checklistLalfMap[job.client_id];
-        if (zonasLalf && Array.isArray(zonasLalf) && !justificacao) {
+        // Com plano, a checklist ja perguntou o porque, zona a zona, no momento em
+        // que aconteceu. Perguntar outra vez no checkout ensina a escrever qualquer
+        // coisa para passar a frente — e ai a justificacao deixa de valer. (8/Dez/2026)
+        var temPlano = !!(planoCliente && planoCliente.zonas && planoCliente.zonas.length);
+        if (zonasLalf && Array.isArray(zonasLalf) && !justificacao && !temPlano) {
           try {
             var marcs = await db.list("checklist_lalf_marcacoes", "?select=id,passo&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true");
             var lista = marcs || [];
