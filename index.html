@@ -15658,7 +15658,7 @@ function ResolucaoZonas(props) {
     (async function() {
       var sid = encodeURIComponent(aviso.servico_id || "");
       if (!sid) { if (vivo) setDados({ erro: "Este aviso nao tem servico associado." }); return; }
-      var svs = await get("servicos?select=id,client_id,cn,date,check_in,check_out&id=eq." + sid);
+      var svs = await get("servicos?select=id,client_id,cn,date,check_in,check_out,check_in_emp,team&id=eq." + sid);
       var job = Array.isArray(svs) ? svs[0] : null;
       if (!job) { if (vivo) setDados({ erro: "Servico nao encontrado." }); return; }
       var cid = encodeURIComponent(job.client_id || "");
@@ -15718,16 +15718,25 @@ function ResolucaoZonas(props) {
       // mexer, nao fica decisao nenhuma gravada — melhor nada do que uma decisao
       // que a app diz ter tomado e nao tomou. (8/Dez/2026)
       if (decisao === "feita") {
+        // A marcacao diz quem LIMPOU, nao quem decidiu. Dar por feita e afirmar que
+        // a pessoa do servico fez a zona e se esqueceu de a fechar; quem decidiu
+        // fica no plano_resolucoes. (9/Dez/2026)
+        var quemLimpou = job.check_in_emp || (Array.isArray(job.team) && job.team.length ? job.team[0] : null);
+        if (!quemLimpou) throw new Error("este servi\xE7o n\xE3o tem ningu\xE9m associado, por isso n\xE3o d\xE1 para dar a zona por feita");
         var marcas = [];
-        if (!linha.fechada) marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "fecho", feito: true, funcionario_id: null });
+        if (!linha.fechada) marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "fecho", feito: true, funcionario_id: quemLimpou });
         linha.itens.forEach(function(it) {
-          marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "plano:" + it, feito: true, funcionario_id: null, plano_item_id: it });
+          marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "plano:" + it, feito: true, funcionario_id: quemLimpou, plano_item_id: it });
         });
         for (var i = 0; i < marcas.length; i++) {
           var rm = await fetch(SUPABASE_URL + "/rest/v1/rpc/lalf_marcar", {
             method: "POST", headers: dbHeaders(), body: JSON.stringify({ p_dados: marcas[i] })
           });
-          if (!rm.ok) throw new Error("o contador nao aceitou a marcacao (" + rm.status + ")");
+          if (!rm.ok) {
+            var txt = "";
+            try { txt = (await rm.text()).slice(0, 180); } catch (e3) {}
+            throw new Error("a marca\xE7\xE3o foi recusada (" + rm.status + ")" + (txt ? ": " + txt : ""));
+          }
         }
       }
       var r = await fetch(SUPABASE_URL + "/rest/v1/plano_resolucoes", {
@@ -15737,7 +15746,11 @@ function ResolucaoZonas(props) {
           decisao: decisao, decidido_por: euId
         })
       });
-      if (!r.ok) throw new Error("recusado (" + r.status + ")");
+      if (!r.ok) {
+        var txtD = "";
+        try { txtD = (await r.text()).slice(0, 180); } catch (e4) {}
+        throw new Error("a decis\xE3o foi recusada (" + r.status + ")" + (txtD ? ": " + txtD : ""));
+      }
       // Se esta era a ultima por decidir, o aviso sai da lista.
       if (!linha.resolucao && analisar(d).porDecidir <= 1) {
         try {
@@ -15751,7 +15764,7 @@ function ResolucaoZonas(props) {
       setRecarga(function(n) { return n + 1; });
     } catch (err) {
       setOcupado(null);
-      window.alert("Nao consegui guardar a decisao: " + String(err.message || err).slice(0, 90));
+      window.alert("N\xE3o consegui guardar a decis\xE3o.\n\n" + String(err.message || err).slice(0, 240));
     }
   }
 
