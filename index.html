@@ -16424,6 +16424,7 @@ function PortalPlano(props) {
   const [loading, setLoading] = useState(true);
   const [vista, setVista] = useState("registo");
   const [zonaAberta, setZonaAberta] = useState(null);
+  const [ultimasItem, setUltimasItem] = useState(null);
 
   useEffect(function() {
     if (!clientId) { setLoading(false); return; }
@@ -16433,9 +16434,20 @@ function PortalPlano(props) {
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
       db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
       db.list("checklist_lalf_marcacoes", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&feito=is.true&order=marcado_em.desc&limit=800"),
-      db.list("servicos", "?select=id,date,check_in,check_out,status&client_id=eq." + encodeURIComponent(clientId) + "&date=gte." + ini + "&order=date")
+      db.list("servicos", "?select=id,date,check_in,check_out,status&client_id=eq." + encodeURIComponent(clientId) + "&date=gte." + ini + "&order=date"),
+      // A ultima data de cada tarefa vem agregada da base de dados: as marcacoes
+      // vem limitadas a 800 linhas, o que no Factory e pouco mais de uma semana,
+      // e uma tarefa mensal apareceria por fazer. Se a funcao ainda nao existir,
+      // recua-se para as marcacoes carregadas. (9/Dez/2026)
+      fetch(SUPABASE_URL + "/rest/v1/rpc/ultimas_por_item?p_client=" + encodeURIComponent(clientId), { headers: dbHeaders() })
+        .then(function(x) { return x.ok ? x.json() : null; }).catch(function() { return null; })
     ]).then(function(r) {
       setZonas(r[0] || []); setItens(r[1] || []); setMarcas(r[2] || []); setServicos(r[3] || []);
+      if (Array.isArray(r[4])) {
+        var uu = {};
+        r[4].forEach(function(x) { if (x && x.plano_item_id) uu[x.plano_item_id] = x.ultima; });
+        setUltimasItem(uu);
+      }
       setLoading(false);
     });
   }, [clientId]);
@@ -16460,12 +16472,14 @@ function PortalPlano(props) {
     if (!ultimaDe[m.plano_item_id]) ultimaDe[m.plano_item_id] = m.marcado_em;
   });
 
+  // a agregacao manda; so na falta dela se usa o que veio nas marcacoes
+  var ultimaItem = function(id) { return (ultimasItem && ultimasItem[id]) || ultimaDe[id] || null; };
   var periodicas = itens.filter(function(i) { return i.frequencia !== "visita"; });
   var emAtraso = periodicas.map(function(i) {
-    var d = phDevidaHoje(i, ultimaDe[i.id]);
+    var d = phDevidaHoje(i, ultimaItem(i.id));
     return (d && d.atraso) ? i : null;
   }).filter(Boolean);
-  var cumpridas = periodicas.length - periodicas.filter(function(i) { return !!phDevidaHoje(i, ultimaDe[i.id]); }).length;
+  var cumpridas = periodicas.length - periodicas.filter(function(i) { return !!phDevidaHoje(i, ultimaItem(i.id)); }).length;
 
   var feitosMes = servicos.filter(function(s) { return s.check_out; }).length;
   var previstosMes = servicos.length;
@@ -16505,13 +16519,19 @@ function PortalPlano(props) {
           React.createElement("div", { onClick: function() { setZonaAberta(aberto ? null : z.id); }, style: { padding: "14px 16px", cursor: "pointer", display: "flex", alignItems: "center", gap: 10 } },
             React.createElement("div", { style: { flex: 1, minWidth: 0 } },
               React.createElement("div", { style: { fontSize: 14.5, fontWeight: 700, color: "#1A3A5C" } }, z.zona),
-              React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", marginTop: 2 } }, meus.length + (meus.length === 1 ? " tarefa" : " tarefas"))),
+              React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", marginTop: 2 } },
+                meus.length + (meus.length === 1 ? " ac\xE7\xE3o" : " ac\xE7\xF5es") + (z.pavimento ? " \xB7 " + String(z.pavimento).toLowerCase() : ""))),
             React.createElement("span", { style: { fontSize: 15, color: "#CBD5E1" } }, aberto ? "⌄" : "›")),
           aberto ? React.createElement("div", { style: { borderTop: "1px solid #EEF2F7", padding: "6px 16px 14px" } },
             meus.map(function(i) {
-              return React.createElement("div", { key: i.id, style: { display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 0", borderBottom: "1px solid #F4F8FB" } },
-                React.createElement("div", { style: { fontSize: 13, color: "#334155", flex: 1 } }, i.tarefa),
-                React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: "#2E6DA4", background: "#EAF2FB", borderRadius: 6, padding: "3px 8px", whiteSpace: "nowrap", height: "fit-content" } },
+              var u = ultimaItem(i.id);
+              var porVisita = i.frequencia === "visita";
+              return React.createElement("div", { key: i.id, style: { display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 0", borderBottom: "1px solid #F4F8FB", alignItems: "flex-start" } },
+                React.createElement("div", { style: { fontSize: 13, color: "#334155", flex: 1, lineHeight: 1.4 } }, i.tarefa,
+                  React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 3 } },
+                    u ? ("\xFAltima vez: " + new Date(u).toLocaleDateString("pt-PT", { day: "numeric", month: "short" })) : "ainda n\xE3o registado")),
+                React.createElement("span", { style: { fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", height: "fit-content", borderRadius: 6, padding: "3px 8px",
+                    color: porVisita ? "#1F7A3D" : "#2E6DA4", background: porVisita ? "#E4F3E6" : "#EAF2FB" } },
                   PH_FREQ_LBL[i.frequencia] || i.frequencia));
             })) : null);
       }));
@@ -16542,24 +16562,23 @@ function PortalPlano(props) {
         emAtraso.slice(0, 4).map(function(i) { return i.tarefa; }).join("; ") + ".")) : null,
 
     React.createElement("div", { style: cartao },
-      React.createElement("div", { style: tituloSec }, "ZONAS FECHADAS"),
+      React.createElement("div", { style: tituloSec }, "ZONAS FEITAS"),
       recentes.length === 0
         ? React.createElement("div", { style: { fontSize: 13, color: "#94A3B8" } }, "Ainda sem registo.")
         : recentes.map(function(m) {
-            var ini = aberturas[m.servico_id + "|" + m.zona];
-            var horas = ini ? (new Date(ini).toTimeString().slice(0, 5) + " – " + new Date(m.marcado_em).toTimeString().slice(0, 5)) : new Date(m.marcado_em).toTimeString().slice(0, 5);
+            // Sem horas no portal: o quem e o a que horas ficam para o relatorio
+            // que se vende ao cliente. (9/Dez/2026)
             var dia = new Date(m.marcado_em);
             return React.createElement("div", { key: m.id, style: { padding: "11px 0", borderBottom: "1px solid #F4F8FB" } },
               React.createElement("div", { style: { fontSize: 13.5, fontWeight: 700, color: "#1A3A5C" } },
                 dia.getDate() + "/" + (dia.getMonth() + 1) + " · " + m.zona),
-              React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", marginTop: 2 } }, horas),
               contactos[m.servico_id + "|" + m.zona]
                 ? React.createElement("span", { style: { display: "inline-block", marginTop: 5, fontSize: 10.5, fontWeight: 800, color: "#1F7A3D", background: "#E4F3E6", borderRadius: 6, padding: "3px 8px" } }, "DESINFECÇÃO COM TEMPO CUMPRIDO")
                 : null);
           })),
 
     React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", textAlign: "center", lineHeight: 1.6, padding: "0 10px 20px" } },
-      "As horas de entrada e saída de cada zona são registadas pela equipa no momento, no local."));
+      "Cada zona é registada pela equipa no momento, no local."));
 }
 
 function ClientPortal(props) {
