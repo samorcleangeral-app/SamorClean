@@ -14100,21 +14100,15 @@ function Manager(props) {
         /* @__PURE__ */ React.createElement("div", { style: { background: "#EA580C", borderRadius: "18px 18px 0 0", padding: "18px 22px", position: "relative" } },
           /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowChecklistAvisos(false); }, style: { position: "absolute", top: 12, right: 12, background: "rgba(255,255,255,0.2)", border: "none", borderRadius: "50%", width: 28, height: 28, color: "#fff", fontSize: 16, cursor: "pointer" } }, "\u2715"),
           /* @__PURE__ */ React.createElement("div", { style: { color: "#fff", fontWeight: 900, fontSize: 17 } }, "\uD83E\uDDF9 Checklists incompletas"),
-          /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.85)", fontSize: 12, marginTop: 2 } }, avisos.length, avisos.length === 1 ? " servi\xE7o terminado sem completar a checklist" : " servi\xE7os terminados sem completar a checklist")
+          /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.85)", fontSize: 12, marginTop: 2 } }, avisos.length, avisos.length === 1 ? " servi\xE7o com zonas por decidir" : " servi\xE7os com zonas por decidir")
         ),
         /* @__PURE__ */ React.createElement("div", { style: { padding: "16px 20px" } },
           avisos.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 20, fontSize: 13 } }, "Nada por resolver.") : avisos.map(function(av) {
-            return /* @__PURE__ */ React.createElement("div", { key: av.id, style: { border: "1.5px solid #FED7AA", borderRadius: 12, padding: 16, marginBottom: 12 } },
-              /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 } },
-                /* @__PURE__ */ React.createElement("div", null,
-                  /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, av.servico_nome || "Servi\xE7o"),
-                  /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8", marginTop: 1 } }, av.data ? new Date(av.data + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long" }) : "")
-                ),
-                /* @__PURE__ */ React.createElement("button", { onClick: function() { resolver(av); }, style: { background: "#16A34A", border: "none", borderRadius: 8, padding: "6px 12px", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", flexShrink: 0 } }, "\u2713 Resolvido")
-              ),
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#334155", marginBottom: 6 } }, /* @__PURE__ */ React.createElement("b", null, "Quem: "), nomesEmpMap[av.confirmado_por] || av.confirmado_por || "\u2014"),
-              /* @__PURE__ */ React.createElement("div", { style: { background: "#FFF7ED", borderRadius: 8, padding: "10px 12px", fontSize: 13, color: "#78350F", fontStyle: "italic" } }, /* @__PURE__ */ React.createElement("b", { style: { fontStyle: "normal" } }, "Motivo: "), "\u201C", av.justificacao || "(sem motivo)", "\u201D")
-            );
+            return /* @__PURE__ */ React.createElement(ResolucaoZonas, {
+              key: av.id, aviso: av, nomesEmp: nomesEmpMap,
+              euId: "gestao",
+              onResolvido: function(id) { setAusenciasConfirmadas(function(p) { return p.filter(function(x) { return x.id !== id; }); }); }
+            });
           })
         )
       )
@@ -15637,7 +15631,230 @@ function phDevidaHoje(item, ultimaIso) {
   return { atraso: d >= Math.round(periodo * 1.5), dias: d };
 }
 
+// Ha recados que nao impedem nada ("demorei mais" — a zona foi feita, so demorou).
+// Os outros dizem que a zona nao foi feita, ou nao foi toda: esses tem de subir a
+// gestao mesmo que a zona apareca fechada, senao ficam dois numeros a dizer coisas
+// diferentes sobre a mesma zona. (8/Dez/2026)
+var PH_MOTIVO_IMPEDITIVO = { nao_consegui: true, faltou_material: true, zona_ocupada: true, outro: true, demorei_mais: false };
+function phImpeditivo(motivo) { return !!PH_MOTIVO_IMPEDITIVO[motivo]; }
 var PH_MOTIVO_LBL = { nao_consegui: "n\u00E3o conseguiu", faltou_material: "faltou material", demorei_mais: "demorou mais", zona_ocupada: "zona ocupada", outro: "outro motivo" };
+// ResolucaoZonas — o ecra da gestao para decidir o que fazer as zonas que ficaram
+// sem fecho, ou que foram fechadas com um recado impeditivo. Substitui o botao
+// "Resolvido" que nao resolvia nada. (8/Dez/2026)
+function ResolucaoZonas(props) {
+  var aviso = props.aviso, euId = props.euId || null, nomesEmp = props.nomesEmp || {};
+  var e0 = React.useState(null), dados = e0[0], setDados = e0[1];
+  var e1 = React.useState(null), ocupado = e1[0], setOcupado = e1[1];
+  var e2 = React.useState(0), recarga = e2[0], setRecarga = e2[1];
+
+  function get(p) {
+    return fetch(SUPABASE_URL + "/rest/v1/" + p, { headers: dbHeaders() })
+      .then(function(r) { return r.json(); })
+      .catch(function() { return []; });
+  }
+
+  React.useEffect(function() {
+    var vivo = true;
+    (async function() {
+      var sid = encodeURIComponent(aviso.servico_id || "");
+      if (!sid) { if (vivo) setDados({ erro: "Este aviso nao tem servico associado." }); return; }
+      var svs = await get("servicos?select=id,client_id,cn,date,check_in,check_out&id=eq." + sid);
+      var job = Array.isArray(svs) ? svs[0] : null;
+      if (!job) { if (vivo) setDados({ erro: "Servico nao encontrado." }); return; }
+      var cid = encodeURIComponent(job.client_id || "");
+      var r = await Promise.all([
+        get("plano_zonas?select=zona,minutos,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem.asc"),
+        get("plano_ajustes?select=zona,motivo,nota,funcionario_id,criado_em&servico_id=eq." + sid + "&order=criado_em.asc"),
+        get("checklist_lalf_marcacoes?select=zona,passo,marcado_em&servico_id=eq." + sid + "&feito=is.true"),
+        get("plano_resolucoes?select=zona,decisao,nota,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc"),
+        get("plano_higienizacao?select=id,zona&client_id=eq." + cid + "&ativo=is.true")
+      ]);
+      if (!vivo) return;
+      setDados({ job: job, zonas: r[0] || [], ajustes: r[1] || [], marcas: r[2] || [], resolucoes: r[3] || [], itens: r[4] || [] });
+    })();
+    return function() { vivo = false; };
+  }, [aviso.id, recarga]);
+
+  // ---- o calculo de quem precisa de decisao ----
+  function analisar(d) {
+    var fechadas = {}, quandoFechou = {};
+    (d.marcas || []).forEach(function(m) {
+      if (m.passo === "fecho" && m.zona) { fechadas[m.zona] = true; quandoFechou[m.zona] = m.marcado_em; }
+    });
+    var ajustePorZona = {};
+    (d.ajustes || []).forEach(function(a) { if (a.zona) ajustePorZona[a.zona] = a; });
+    var resolPorZona = {};
+    (d.resolucoes || []).forEach(function(x) { if (x.zona) resolPorZona[x.zona] = x; });
+    var itensPorZona = {};
+    (d.itens || []).forEach(function(i) {
+      if (!i.zona) return;
+      if (!itensPorZona[i.zona]) itensPorZona[i.zona] = [];
+      itensPorZona[i.zona].push(i.id);
+    });
+    var precisam = (d.zonas || []).filter(function(z) {
+      var aj = ajustePorZona[z.zona];
+      return !fechadas[z.zona] || (aj && phImpeditivo(aj.motivo));
+    }).map(function(z) {
+      var aj = ajustePorZona[z.zona];
+      return {
+        zona: z.zona,
+        minutos: z.minutos,
+        fechada: !!fechadas[z.zona],
+        ajuste: aj || null,
+        contradiz: !!(fechadas[z.zona] && aj && phImpeditivo(aj.motivo)),
+        resolucao: resolPorZona[z.zona] || null,
+        itens: itensPorZona[z.zona] || []
+      };
+    });
+    return { precisam: precisam, porDecidir: precisam.filter(function(x) { return !x.resolucao; }).length };
+  }
+
+  async function decidir(linha, decisao) {
+    if (ocupado) return;
+    setOcupado(linha.zona + ":" + decisao);
+    var d = dados, job = d.job;
+    try {
+      // Primeiro o efeito, so depois o registo da decisao. Se o contador nao
+      // mexer, nao fica decisao nenhuma gravada — melhor nada do que uma decisao
+      // que a app diz ter tomado e nao tomou. (8/Dez/2026)
+      if (decisao === "feita") {
+        var marcas = [];
+        if (!linha.fechada) marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "fecho", feito: true, funcionario_id: null });
+        linha.itens.forEach(function(it) {
+          marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "plano:" + it, feito: true, funcionario_id: null, plano_item_id: it });
+        });
+        for (var i = 0; i < marcas.length; i++) {
+          var rm = await fetch(SUPABASE_URL + "/rest/v1/rpc/lalf_marcar", {
+            method: "POST", headers: dbHeaders(), body: JSON.stringify({ p_dados: marcas[i] })
+          });
+          if (!rm.ok) throw new Error("o contador nao aceitou a marcacao (" + rm.status + ")");
+        }
+      }
+      var r = await fetch(SUPABASE_URL + "/rest/v1/plano_resolucoes", {
+        method: "POST", headers: dbHeaders(),
+        body: JSON.stringify({
+          servico_id: job.id, client_id: job.client_id, zona: linha.zona,
+          decisao: decisao, decidido_por: euId
+        })
+      });
+      if (!r.ok) throw new Error("recusado (" + r.status + ")");
+      // Se esta era a ultima por decidir, o aviso sai da lista.
+      if (!linha.resolucao && analisar(d).porDecidir <= 1) {
+        try {
+          await fetch(SUPABASE_URL + "/rest/v1/ausencias_confirmacao?id=eq." + encodeURIComponent(aviso.id), {
+            method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ resolvido: true })
+          });
+          if (props.onResolvido) props.onResolvido(aviso.id);
+        } catch (e2) { console.warn("fechar aviso:", e2); }
+      }
+      setOcupado(null);
+      setRecarga(function(n) { return n + 1; });
+    } catch (err) {
+      setOcupado(null);
+      window.alert("Nao consegui guardar a decisao: " + String(err.message || err).slice(0, 90));
+    }
+  }
+
+  // ---- desenho ----
+  var cx = { card: { border: "1.5px solid #FED7AA", borderRadius: 12, padding: 16, marginBottom: 12 } };
+  if (!dados) {
+    return React.createElement("div", { style: Object.assign({}, cx.card, { color: "#94A3B8", fontSize: 13, textAlign: "center" }) }, "A carregar as zonas…");
+  }
+  if (dados.erro) {
+    return React.createElement("div", { style: Object.assign({}, cx.card, { color: "#94A3B8", fontSize: 13 }) }, dados.erro);
+  }
+  var an = analisar(dados);
+  var job = dados.job;
+  var dataLbl = job.date ? new Date(job.date + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long" }) : "";
+  var horas = (job.check_in || "") + (job.check_out ? " → " + job.check_out : "");
+
+  function botao(linha, decisao, txt, estilo) {
+    var aEscrever = ocupado === linha.zona + ":" + decisao;
+    return React.createElement("button", {
+      disabled: !!ocupado,
+      onClick: function() { decidir(linha, decisao); },
+      style: Object.assign({ border: "none", borderRadius: 8, padding: "8px 4px", fontSize: 11.5, fontWeight: 800, cursor: ocupado ? "default" : "pointer", textAlign: "center", lineHeight: 1.25, opacity: ocupado && !aEscrever ? 0.5 : 1 }, estilo)
+    }, aEscrever ? "…" : txt);
+  }
+
+  var DEC_LBL = { feita: "Dada por feita", nao_feita: "Dada por n\xE3o feita", nao_aplicava: "N\xE3o se aplicava" };
+  var DEC_NOTA = {
+    feita: "Conta como limpa. Tocar num bot\xE3o muda a decis\xE3o — fica tudo no hist\xF3rico.",
+    nao_feita: "Fica em atraso e volta a aparecer \xE0 equipa na pr\xF3xima visita.",
+    nao_aplicava: "Saiu desta visita. N\xE3o conta como limpa nem como atraso."
+  };
+
+  return React.createElement("div", { style: cx.card },
+    React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 } },
+      React.createElement("div", null,
+        React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, job.cn || aviso.servico_nome || "Servi\xE7o"),
+        React.createElement("div", { style: { fontSize: 12, color: "#94A3B8", marginTop: 1 } }, dataLbl)
+      ),
+      an.porDecidir > 0
+        ? React.createElement("div", { style: { background: "#FEF3C7", color: "#92400E", fontSize: 10, fontWeight: 800, padding: "4px 8px", borderRadius: 6, flexShrink: 0, textTransform: "uppercase", letterSpacing: 0.3 } }, an.porDecidir + " por decidir")
+        : React.createElement("div", { style: { background: "#DCFCE7", color: "#15803D", fontSize: 10, fontWeight: 800, padding: "4px 8px", borderRadius: 6, flexShrink: 0, textTransform: "uppercase", letterSpacing: 0.3 } }, "tudo decidido")
+    ),
+    React.createElement("div", { style: { fontSize: 13, color: "#334155", margin: "8px 0 12px" } },
+      React.createElement("b", { style: { color: "#1A3A5C" } }, "Quem: "),
+      nomesEmp[aviso.confirmado_por] || aviso.confirmado_por || "—",
+      horas ? " \xB7 " + horas : ""
+    ),
+    an.precisam.length === 0
+      ? React.createElement("div", { style: { fontSize: 13, color: "#94A3B8", padding: "6px 0" } }, "Nenhuma zona por decidir neste servi\xE7o.")
+      : React.createElement("div", null,
+          React.createElement("div", { style: { fontSize: 10, fontWeight: 800, color: "#94A3B8", textTransform: "uppercase", letterSpacing: 0.5, margin: "0 0 7px", paddingTop: 11, borderTop: "1px solid #F1F5F9" } }, "Zonas por resolver"),
+          an.precisam.map(function(linha) {
+            var decidida = !!linha.resolucao;
+            return React.createElement("div", {
+              key: linha.zona,
+              style: { border: decidida ? "1px solid #BBF7D0" : "1px solid #E2EBF4", background: decidida ? "#F0FDF4" : "#fff", borderRadius: 10, padding: 12, marginBottom: 9 }
+            },
+              React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: "#1A3A5C", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
+                React.createElement("span", null, linha.zona),
+                linha.minutos ? React.createElement("span", { style: { fontSize: 11, color: "#94A3B8", fontWeight: 600, flexShrink: 0 } }, linha.minutos + " min previstos") : null
+              ),
+              linha.contradiz
+                ? React.createElement("div", { style: { background: "#FEF2F2", borderRadius: 8, padding: "7px 10px", fontSize: 11.5, color: "#991B1B", marginTop: 8, fontWeight: 700 } }, "⚠ A zona foi fechada mas tem recado a dizer que n\xE3o foi feita.")
+                : null,
+              linha.ajuste
+                ? React.createElement("div", { style: { background: "#FFF7ED", borderRadius: 8, padding: "9px 11px", fontSize: 12.5, color: "#78350F", fontStyle: "italic", marginTop: 8, lineHeight: 1.45 } },
+                    React.createElement("b", { style: { fontStyle: "normal" } }, (nomesEmp[linha.ajuste.funcionario_id] || "A equipa") + " registou: "),
+                    (PH_MOTIVO_LBL[linha.ajuste.motivo] || linha.ajuste.motivo || "sem motivo"),
+                    linha.ajuste.nota ? " — “" + linha.ajuste.nota + "”" : ""
+                  )
+                : React.createElement("div", { style: { background: "#F8FAFC", borderRadius: 8, padding: "9px 11px", fontSize: 12.5, color: "#94A3B8", marginTop: 8 } }, "Sem registo — a zona ficou aberta e n\xE3o foi escrito nenhum motivo."),
+              decidida
+                ? React.createElement("div", null,
+                    React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 7, marginTop: 8, fontSize: 12, color: "#15803D", fontWeight: 700 } },
+                      "✓ " + (DEC_LBL[linha.resolucao.decisao] || linha.resolucao.decisao) +
+                      " \xB7 " + (linha.resolucao.decidido_por === "gestao" ? "Gest\xE3o" : (nomesEmp[linha.resolucao.decidido_por] || linha.resolucao.decidido_por || "Gest\xE3o")) +
+                      (linha.resolucao.decidido_em ? ", " + new Date(linha.resolucao.decidido_em).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" }) : "")
+                    ),
+                    React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 5 } }, DEC_NOTA[linha.resolucao.decisao] || ""),
+                    React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginTop: 9 } },
+                      botao(linha, "feita", "Dar por feita", { background: linha.resolucao.decisao === "feita" ? "#16A34A" : "#F1F5F9", color: linha.resolucao.decisao === "feita" ? "#fff" : "#475569" }),
+                      botao(linha, "nao_feita", "N\xE3o foi feita", { background: linha.resolucao.decisao === "nao_feita" ? "#DC2626" : "#F1F5F9", color: linha.resolucao.decisao === "nao_feita" ? "#fff" : "#475569" }),
+                      botao(linha, "nao_aplicava", "N\xE3o se aplicava", { background: linha.resolucao.decisao === "nao_aplicava" ? "#475569" : "#F1F5F9", color: linha.resolucao.decisao === "nao_aplicava" ? "#fff" : "#475569" })
+                    )
+                  )
+                : React.createElement("div", null,
+                    React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginTop: 10 } },
+                      botao(linha, "feita", "Dar por feita", { background: "#16A34A", color: "#fff" }),
+                      botao(linha, "nao_feita", "N\xE3o foi feita", { background: "#FEE2E2", color: "#991B1B" }),
+                      botao(linha, "nao_aplicava", "N\xE3o se aplicava", { background: "#F1F5F9", color: "#475569" })
+                    ),
+                    React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 7, lineHeight: 1.5 } },
+                      React.createElement("div", null, React.createElement("b", { style: { color: "#64748B" } }, "Feita"), " — conta como limpa, o contador da frequ\xEAncia reinicia"),
+                      React.createElement("div", null, React.createElement("b", { style: { color: "#64748B" } }, "N\xE3o feita"), " — fica em atraso, volta a aparecer \xE0 equipa na pr\xF3xima visita"),
+                      React.createElement("div", null, React.createElement("b", { style: { color: "#64748B" } }, "N\xE3o se aplicava"), " — sai desta visita e n\xE3o entra no atraso")
+                    )
+                  )
+            );
+          })
+        )
+  );
+}
+
 var PH_MOTIVOS = [
   ["nao_consegui", "Não consegui fazer"],
   ["faltou_material", "Faltou produto ou material"],
@@ -16968,17 +17185,21 @@ function ClientPortal(props) {
         // Com plano: nao se bloqueia a saida (ja se pergunta zona a zona, no momento),
         // mas se ficarem zonas sem fecho e sem ajuste, fica registado para a gestao
         // ir ver. O alarme do inicio le o checklist_incomplete. (8/Dez/2026)
-        var zonasEmFalta = 0;
+        var zonasEmFalta = [];
         if (temPlano) {
           try {
             var rz = await Promise.all([
               db.list("checklist_lalf_marcacoes", "?select=passo,zona&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true"),
               db.list("plano_ajustes", "?select=zona&servico_id=eq." + encodeURIComponent(job.id))
             ]);
-            var resolvidas = {};
-            (rz[0] || []).forEach(function(mm) { if (mm.passo === "fecho" && mm.zona) resolvidas[mm.zona] = true; });
-            (rz[1] || []).forEach(function(aj) { if (aj.zona) resolvidas[aj.zona] = true; });
-            zonasEmFalta = planoCliente.zonas.filter(function(z) { return !resolvidas[z.zona]; }).length;
+            var fechadas = {}, comRecado = {};
+            (rz[0] || []).forEach(function(mm) { if (mm.passo === "fecho" && mm.zona) fechadas[mm.zona] = true; });
+            (rz[1] || []).forEach(function(aj) { if (aj.zona && phImpeditivo(aj.motivo)) comRecado[aj.zona] = true; });
+            // Precisa de decisao da gestao: sem fecho nenhum, ou com recado impeditivo
+            // ainda que fechada.
+            zonasEmFalta = planoCliente.zonas.filter(function(z) {
+              return !fechadas[z.zona] || comRecado[z.zona];
+            }).map(function(z) { return z.zona; });
           } catch (e) { console.warn("verificar zonas do plano:", e); }
         }
         if (zonasLalf && Array.isArray(zonasLalf) && !justificacao && !temPlano) {
@@ -16999,11 +17220,17 @@ function ClientPortal(props) {
         }
         const time = (/* @__PURE__ */ new Date()).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
         const patch = { check_out: time, status: "completed" };
-        if (!checklistComplete || zonasEmFalta > 0) patch.checklist_incomplete = true;
-        if (justificacao) {
-          patch.lalf_incompleto_justif = justificacao;
+        if (!checklistComplete || zonasEmFalta.length > 0) patch.checklist_incomplete = true;
+        // O alarme do inicio le a ausencias_confirmacao, nao o checklist_incomplete.
+        // Sem plano o motivo e o que a pessoa escreveu; com plano sao as zonas que
+        // ficaram abertas, porque ai ja se perguntou zona a zona. (8/Dez/2026)
+        var motivoAviso = justificacao || (zonasEmFalta.length
+          ? zonasEmFalta.length + (zonasEmFalta.length === 1 ? " zona sem fecho: " : " zonas sem fecho: ") + zonasEmFalta.join(", ")
+          : "");
+        if (justificacao) patch.lalf_incompleto_justif = justificacao;
+        if (motivoAviso) {
           try {
-            await fetch(SUPABASE_URL + "/rest/v1/ausencias_confirmacao", { method: "POST", headers: dbHeaders(), body: JSON.stringify({ servico_id: job.id, servico_nome: job.cn || "", data: job.date, funcionario_ausente: null, confirmado_por: currentEmp ? currentEmp.id : null, tipo: "checklist_lalf", justificacao: justificacao, resolvido: false }) });
+            await fetch(SUPABASE_URL + "/rest/v1/ausencias_confirmacao", { method: "POST", headers: dbHeaders(), body: JSON.stringify({ servico_id: job.id, servico_nome: job.cn || "", data: job.date, funcionario_ausente: null, confirmado_por: currentEmp ? currentEmp.id : null, tipo: "checklist_lalf", justificacao: motivoAviso, resolvido: false }) });
           } catch (e) { console.warn("aviso lalf:", e); }
         }
         const res = await fetch(SUPABASE_URL + "/rest/v1/servicos?id=eq." + encodeURIComponent(job.id), {
