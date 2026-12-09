@@ -15961,9 +15961,15 @@ function ChecklistPlano(props) {
         body: JSON.stringify({ servico_id: job.id, client_id: job.client_id, zona: zona || null, funcionario_id: empId, motivo: motivo, nota: nota || null })
       });
       if (!r.ok) throw new Error(r.status);
-      if (zona) setAjustados(function(p) { var u = Object.assign({}, p); u[zona] = motivo; return u; });
+      if (zona) {
+        setAjustados(function(p) { var u = Object.assign({}, p); u[zona] = motivo; return u; });
+        // Se ja a tinha fechado e vem dizer que afinal nao deu, o fecho cai.
+        if (phImpeditivo(motivo) && marcado(zona, "fecho")) marcar(zona, "fecho", false);
+      }
       setAjuste(null);
-      window.alert("Enviado. A gerência vê isto e responde.");
+      window.alert(zona && phImpeditivo(motivo)
+        ? "Enviado. Esta zona fica por fazer e a gerência resolve. Podes terminar a visita na mesma."
+        : "Enviado. A gerência vê isto e responde.");
     } catch (e) {
       console.warn("ajuste:", e);
       window.alert("Não consegui enviar. Tenta outra vez.");
@@ -15982,6 +15988,10 @@ function ChecklistPlano(props) {
 
   // Uma zona resolve-se de duas maneiras: fechada, ou com o motivo registado.
   // Sem isto, uma zona que nao deu prendia a visita inteira. (8/Dez/2026)
+  // Recado impeditivo e zona fechada nao podem coexistir. Com o recado enviado a
+  // zona deixa de se poder fechar: quem decide o que lhe acontece e a gestao, pelo
+  // alarme do inicio. A visita termina na mesma. (9/Dez/2026)
+  var zonaTrancada = function(zona) { return phImpeditivo(ajustados[zona]); };
   var porFazer = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho"); });
   var porResolver = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho") && !ajustados[z.zona]; });
   var minutosQueFaltam = porFazer.reduce(function(s, z) { return s + (parseInt(z.minutos, 10) || 0); }, 0);
@@ -16059,8 +16069,13 @@ function ChecklistPlano(props) {
             React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "disponível quando o tempo acabar")),
           React.createElement("button", { style: btnS, onClick: function() { setMinimizado(function(p) { var u = Object.assign({}, p); u[aContar.item.id] = true; return u; }); } }, "Voltar à zona"),
           React.createElement("div", { style: sub }, "O tempo continua a contar. A app avisa quando acabar."),
-          React.createElement("button", { style: btnS, onClick: function() { marcar(z.zona, "fecho", true); setAberta(null); } }, "Fechar zona"),
-          React.createElement("div", { style: sub }, "Se fechares a zona agora, a tarefa fica por marcar e volta no próximo dia.")));
+          zonaTrancada(z.zona)
+            ? React.createElement("div", null,
+                React.createElement("button", { style: btnOff, disabled: true }, "Fechar zona"),
+                React.createElement("div", { style: sub }, "Mandaste recado nesta zona — ela fica por fazer. A gerência resolve."))
+            : React.createElement("div", null,
+                React.createElement("button", { style: btnS, onClick: function() { marcar(z.zona, "fecho", true); setAberta(null); } }, "Fechar zona"),
+                React.createElement("div", { style: sub }, "Se fechares a zona agora, a tarefa fica por marcar e volta no próximo dia."))));
     }
 
     return React.createElement("div", { style: ecra },
@@ -16141,15 +16156,20 @@ function ChecklistPlano(props) {
                i.tempo_contacto_min ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, color: "#9DB3CC", marginTop: 3 } }, "começa a contar os " + i.tempo_contacto_min + " minutos") : null));
         }),
 
-        React.createElement("button", {
-          style: btnP,
-          onClick: function() {
-            var porMarcar = extras.filter(function(e) { return !marcado(z.zona, "plano:" + e.item.id); });
-            if (porMarcar.length && !window.confirm("Ainda há " + porMarcar.length + (porMarcar.length === 1 ? " tarefa de hoje por marcar." : " tarefas de hoje por marcar.") + "\n\nFechar a zona na mesma?")) return;
-            marcar(z.zona, "fecho", true);
-            setAberta(null);
-          }
-        }, "Fechar zona"),
+        zonaTrancada(z.zona)
+          ? React.createElement("div", null,
+              React.createElement("button", { style: btnOff, disabled: true }, "Fechar zona",
+                React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "recado enviado: " + (PH_MOTIVO_LBL[ajustados[z.zona]] || ajustados[z.zona]))),
+              React.createElement("div", { style: sub }, "Esta zona fica por fazer. A gerência vê o recado e decide o que lhe acontece. Podes terminar a visita."))
+          : React.createElement("button", {
+              style: btnP,
+              onClick: function() {
+                var porMarcar = extras.filter(function(e) { return !marcado(z.zona, "plano:" + e.item.id); });
+                if (porMarcar.length && !window.confirm("Ainda há " + porMarcar.length + (porMarcar.length === 1 ? " tarefa de hoje por marcar." : " tarefas de hoje por marcar.") + "\n\nFechar a zona na mesma?")) return;
+                marcar(z.zona, "fecho", true);
+                setAberta(null);
+              }
+            }, "Fechar zona"),
         React.createElement("button", { style: btnS, onClick: function() { setAberta(null); } }, "Voltar às zonas"),
         React.createElement("button", { style: btnA, onClick: function() { setAjuste({ zona: z.zona }); } }, "Alguma coisa não deu?  Pedir ajuste")));
   }
