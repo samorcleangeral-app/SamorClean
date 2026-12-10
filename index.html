@@ -501,7 +501,28 @@ function localDateStr(d) {
   const day = String(dt.getDate()).padStart(2, "0");
   return y + "-" + m + "-" + day;
 }
-const today = localDateStr();
+// ─── A VISITA QUE ATRAVESSA A MEIA-NOITE ──────────────────────────────────
+// Um serviço que começa às 22:00 e acaba às 03:00 é o MESMO serviço: no dia
+// seguinte ainda está a decorrer. Esta é a ÚNICA regra da app para "o que
+// conta para agora". Se mudar, muda aqui e muda em toda a parte. (10/Dez/2026)
+function phCruzaMeiaNoite(j) { return !!(j && j.t1 && j.t2 && j.t2 < j.t1); }
+function phAindaADecorrer(j) {
+  if (!j) return false;
+  if (j.status === "completed" || j.check_out) return false;   // acabou, não arrasta
+  return phCruzaMeiaNoite(j) || !!j.check_in;                   // horário cruza, ou tem entrada sem saída
+}
+function phContaAgora(j, hojeStr) { return !!j && (j.date === hojeStr || phAindaADecorrer(j)); }
+function phOntemDe(hojeStr) { var d = new Date(hojeStr + "T12:00:00"); d.setDate(d.getDate() - 1); return localDateStr(d); }
+function phQueryDoisDias(hojeStr) { return "date=in.(" + phOntemDe(hojeStr) + "," + hojeStr + ")"; }
+function phFiltraAgora(rows, hojeStr) { return (rows || []).filter(function(j) { return phContaAgora(j, hojeStr); }); }
+
+// O 'today' era calculado uma vez no arranque do ficheiro. Quem deixasse a app
+// aberta passava a meia-noite com o dia de ontem congelado — e são 24 sítios a
+// lê-lo. Agora acompanha o relógio.
+var today = localDateStr();
+if (typeof setInterval === "function") {
+  setInterval(function() { var d = localDateStr(); if (d !== today) { today = d; try { window.dispatchEvent(new Event("ph-dia-mudou")); } catch (e) {} } }, 20000);
+}
 const DAY_LABELS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sab", "Dom"];
 const DAYS = ["Segunda-feira", "Ter\xE7a-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira"];
 const FERIADOS_NACIONAIS = ["2026-01-01", "2026-04-03", "2026-04-05", "2026-04-25", "2026-05-01", "2026-06-04", "2026-06-10", "2026-08-15", "2026-10-05", "2026-11-01", "2026-12-01", "2026-12-08", "2026-12-25", "2027-01-01", "2027-03-26", "2027-03-28", "2027-04-25", "2027-05-01", "2027-05-27", "2027-06-10", "2027-08-15", "2027-10-05", "2027-11-01", "2027-12-01", "2027-12-08", "2027-12-25"];
@@ -8943,12 +8964,12 @@ function QuadroOperacional() {
   function load() {
     var nowStr = new Date().toISOString();
     Promise.all([
-      db.list("servicos", "?select=*&date=eq." + dataView + "&order=t1"),
+      db.list("servicos", "?select=*&" + (dataView === today ? phQueryDoisDias(dataView) : "date=eq." + dataView) + "&order=t1"),
       db.list("funcionarios", "?select=*&order=name"),
       db.list("notas_operacionais", "?select=*&order=created_at.desc")
     ]).then(function(r) {
       var empList = r[1] || [];
-      setJobs(r[0] || []);
+      setJobs(dataView === today ? phFiltraAgora(r[0], dataView) : (r[0] || []));
       setEmps(empList);
       setSelEmp(function(prev) { return prev || (empList.length > 0 ? empList[0] : null); });
       setNotas((r[2] || []).filter(function(n) { return !n.expires_at || n.expires_at >= nowStr; }));
@@ -8957,6 +8978,13 @@ function QuadroOperacional() {
     });
   }
   const [liveConnected, setLiveConnected] = useState(false);
+  // Quando o dia roda a meia-noite com o quadro aberto, o dataView ficava em
+  // ontem e as actualizacoes ao vivo paravam em silencio. Agora acompanha.
+  useEffect(function() {
+    function rodou() { setDataView(function(prev) { return prev < today ? today : prev; }); }
+    window.addEventListener("ph-dia-mudou", rodou);
+    return function() { window.removeEventListener("ph-dia-mudou", rodou); };
+  }, []);
   useEffect(function() {
     load();
     if (dataView !== today) return;
@@ -14388,7 +14416,7 @@ function Manager(props) {
     const fimEstaSemana = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - _dow + 6));
     Promise.all([
       db.list("clientes", "?select=id,name,freq,iva_type,ativo"),
-      db.list("servicos", "?select=*&order=date&date=eq." + today),
+      db.list("servicos", "?select=*&order=date&" + phQueryDoisDias(today)),
       db.list("servicos", "?select=*&date=gte." + today + "&status=eq.pending&order=date.asc,t1.asc&limit=4"),
       db.list("servicos", "?select=*&date=lte." + today + "&status=eq.completed&order=date.desc,t1.desc&limit=4"),
       db.list("funcionarios", "?select=*&ativo=neq.false&order=id"),
@@ -14408,7 +14436,7 @@ function Manager(props) {
       db.list("ausencias_confirmacao", "?select=*&resolvido=is.false&order=created_at.desc")
     ]).then(function(results) {
       setClientCount(results[0] ? results[0].length : 0);
-      setTodayJobs(results[1] || []);
+      setTodayJobs(phFiltraAgora(results[1], today));
       setRecentJobs(results[2] || []);
       setRecentCompletedJobs(results[3] || []);
       setAlertasDispensados((results[14] || []).map(function(r) { return r.chave; }));
@@ -15347,7 +15375,7 @@ function Employee(props) {
       firstDayMonth.setDate(1);
       const firstDayMonthStr = firstDayMonth.toISOString().split("T")[0];
       Promise.all([
-        db.list("servicos", "?select=*&date=eq." + today),
+        db.list("servicos", "?select=*&" + phQueryDoisDias(today)),
         db.list("servicos", "?select=*&date=gte." + past7str + "&date=lt." + today + "&order=date.desc"),
         db.list("servicos", "?select=*&date=gt." + today + "&date=lte." + next14str + "&order=date"),
         db.list("client_notes", "?select=*&partilhada=is.true&servicos_restantes=gt.0&expires_at=gte." + nowStr),
@@ -15361,8 +15389,10 @@ function Employee(props) {
         db.list("servicos", "?select=id,client_id,cn,date,t1,check_in,check_out,team,status&date=gte." + firstDayMonthStr + "&date=lte." + today),
         db.list("esquecimentos_anulados", "?select=*&funcionario_id=eq." + encodeURIComponent(emp.id))
       ]).then(function(results) {
-        setJobs(results[0] || []);
-        setHistJobs(results[1] || []);
+        var jobsAgora = phFiltraAgora(results[0], today);
+        var idsAgora = {}; jobsAgora.forEach(function(j) { idsAgora[j.id] = true; });
+        setJobs(jobsAgora);
+        setHistJobs((results[1] || []).filter(function(j) { return !idsAgora[j.id]; }));
         setWeekJobs(results[2] || []);
         setNotasEmpPreload(results[3] || []);
         const picagens = results[4] || [];
@@ -15380,9 +15410,9 @@ function Employee(props) {
         setNotasOp(minhasNotasOp);
         setPedidosRespondidos((results[8] || []).length);
         setAlertasRota(results[9] || []);
-        const allPast = results[1] || [];
+        const allPast = (results[1] || []).filter(function(j) { return !idsAgora[j.id]; });
         const myPast = allPast.filter(function(j) { return (j.team || []).indexOf(emp.id) !== -1; });
-        const allMonthJobs = results[0].concat(results[1] || []).filter(function(j) { return (j.team || []).indexOf(emp.id) !== -1 && j.date >= firstDayMonthStr; });
+        const allMonthJobs = jobsAgora.concat(allPast).filter(function(j) { return (j.team || []).indexOf(emp.id) !== -1 && j.date >= firstDayMonthStr; });
         var tolByIdEmp = {}; (results[10] || []).forEach(function(c) { if (c.tolerancia_minutos != null) tolByIdEmp[c.id] = c.tolerancia_minutos; });
         var anulServEmp = {}; var anulArmEmp = {}; (results[12] || []).forEach(function(a) { if (a.tipo_picagem === "armazem") { anulArmEmp[a.funcionario_id + "|" + a.dia_ref] = true; } else { anulServEmp[a.funcionario_id + "|" + a.servico_id + "|" + a.tipo_picagem] = true; } });
         var mesJobsEmp = (results[11] || []).filter(function(j) { return (j.team || []).indexOf(emp.id) !== -1 && j.status === "completed"; });
@@ -15575,8 +15605,8 @@ function Employee(props) {
     }
     setTeamConfirm(presentesConfirmados);
     setPhase("dash");
-    db.list("servicos", "?select=*&date=eq." + today).then(function(rows) {
-      setJobs(rows || []);
+    db.list("servicos", "?select=*&" + phQueryDoisDias(today)).then(function(rows) {
+      setJobs(phFiltraAgora(rows, today));
     });
   }
   async function registerEarlyLeave(leaveEmpId) {
@@ -15593,8 +15623,8 @@ function Employee(props) {
       await db.update("servicos", j.id, { early_leave: earlyLeave, team: newTeam });
     }
     setShowEarlyLeave(false);
-    db.list("servicos", "?select=*&date=eq." + today).then(function(rows) {
-      setJobs(rows || []);
+    db.list("servicos", "?select=*&" + phQueryDoisDias(today)).then(function(rows) {
+      setJobs(phFiltraAgora(rows, today));
     });
   }
   function getColega() {
@@ -17087,7 +17117,8 @@ function TeamConfirmContent(props) {
   const [presentes, setPresentes] = useState({});
   const [loading, setLoading] = useState(true);
   useEffect(function() {
-    db.list("servicos", "?select=team&client_id=eq." + encodeURIComponent(clientId) + "&date=eq." + today).then(function(rows) {
+    db.list("servicos", "?select=team,date,t1,t2,status,check_in,check_out&client_id=eq." + encodeURIComponent(clientId) + "&" + phQueryDoisDias(today)).then(function(r0) {
+      var rows = phFiltraAgora(r0, today);
       var ids = [];
       (rows || []).forEach(function(r) {
         (r.team || []).forEach(function(id) { if (id !== empId && ids.indexOf(id) === -1) ids.push(id); });
@@ -17547,10 +17578,8 @@ function ClientPortal(props) {
     // ontem, porque a noite de 9 para 10 e UM servico, datado do dia em que
     // comecou. (10/Dez/2026)
     var hojeStr = localDateStr();
-    var ontemD = new Date(); ontemD.setDate(ontemD.getDate() - 1);
-    var ontemStr = localDateStr(ontemD);
     Promise.all([
-      db.list("servicos", "?select=*&date=in.(" + ontemStr + "," + hojeStr + ")&order=t1"),
+      db.list("servicos", "?select=*&" + phQueryDoisDias(hojeStr) + "&order=t1"),
       db.list("client_notes", "?select=*&partilhada=is.true&servicos_restantes=gt.0&expires_at=gte." + nowStr),
       db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null"),
       db.list("funcionarios", "?select=id,name"),
@@ -17559,14 +17588,7 @@ function ClientPortal(props) {
       clientId ? db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem") : Promise.resolve([])
     ]).then(function(results) {
       setPlanoCliente({ zonas: results[5] || [], itens: results[6] || [] });
-      // De ontem so ficam os que ainda estao a decorrer: os que atravessam a
-      // meia-noite por horario, e os que ficaram com entrada e sem saida.
-      const rows = (results[0] || []).filter(function(j) {
-        if (j.date === hojeStr) return true;
-        if (j.status === "completed" || j.check_out) return false;
-        var cruza = j.t1 && j.t2 && j.t2 < j.t1;
-        return cruza || !!j.check_in;
-      });
+      const rows = phFiltraAgora(results[0], hojeStr);
       const notas = results[1] || [];
       var lalfMap = {};
       (results[2] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
@@ -17867,8 +17889,8 @@ function ClientPortal(props) {
   if (phase === "team-confirm" && currentEmp) {
     let loadAndConfirm = function(presentesConfirmados) {
       var pc = Array.isArray(presentesConfirmados) ? presentesConfirmados : [currentEmp.id];
-      db.list("servicos", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&date=eq." + today).then(function(rows) {
-        const jobs = rows || [];
+      db.list("servicos", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&" + phQueryDoisDias(today)).then(function(r0) {
+        const jobs = phFiltraAgora(r0, today);
         var avisos = [];
         jobs.forEach(function(job) {
           (job.team || []).forEach(function(id) {
