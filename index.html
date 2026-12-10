@@ -5947,6 +5947,118 @@ function Routes() {
   )
 ));
 }
+// VisitaDetalhe — o checklist de uma visita passada, dentro do historico da ficha
+// do cliente. E a unica forma de consultar o que foi feito depois do servico
+// fechar, e e a materia-prima do relatorio mensal. (10/Dez/2026)
+function VisitaDetalhe(props) {
+  var v = props.visita, cliente = props.cliente, emps = props.emps || [];
+  var e0 = React.useState(null), d = e0[0], setD = e0[1];
+
+  function nomeEmp(id) {
+    if (!id) return null;
+    if (id === "gestao") return "Gest\xE3o";
+    var e = emps.filter(function(x) { return x.id === id; })[0];
+    return e ? e.name.split(" ")[0] : id;
+  }
+
+  React.useEffect(function() {
+    var vivo = true;
+    var cid = encodeURIComponent(cliente.id), sid = encodeURIComponent(v.id);
+    function pedir(t, q) { return db.list(t, q).catch(function() { return []; }); }
+    Promise.all([
+      pedir("plano_zonas", "?select=zona,minutos,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
+      pedir("plano_higienizacao", "?select=id,zona,tarefa,frequencia&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
+      pedir("checklist_lalf_marcacoes", "?select=zona,passo,marcado_em,funcionario_id,plano_item_id&servico_id=eq." + sid + "&feito=is.true&order=marcado_em.asc"),
+      pedir("plano_ajustes", "?select=zona,motivo,nota,funcionario_id&servico_id=eq." + sid),
+      pedir("plano_resolucoes", "?select=zona,decisao,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc")
+    ]).then(function(r) {
+      if (!vivo) return;
+      setD({ zonas: r[0] || [], itens: r[1] || [], marcas: r[2] || [], ajustes: r[3] || [], resol: r[4] || [] });
+    });
+    return function() { vivo = false; };
+  }, [v.id, cliente.id]);
+
+  var caixa = { background: "#F7FAFF", borderRadius: 10, padding: "4px 12px 14px" };
+  if (!d) return React.createElement("div", { style: Object.assign({}, caixa, { padding: 14, fontSize: 12.5, color: "#94A3B8" }) }, "A carregar o checklist…");
+
+  if (!d.zonas.length) {
+    return React.createElement("div", { style: Object.assign({}, caixa, { padding: 14, fontSize: 12.5, color: "#94A3B8", lineHeight: 1.6 } ) },
+      "Este cliente ainda n\xE3o tem plano de higieniza\xE7\xE3o, por isso a visita n\xE3o tem checklist por zonas.",
+      (v.cl || []).length ? React.createElement("div", { style: { marginTop: 8, color: "#475569" } },
+        "Lista antiga: " + (v.done_tasks || []).length + " de " + (v.cl || []).length + " tarefas marcadas.") : null);
+  }
+
+  var hora = function(iso) { try { return new Date(iso).toTimeString().slice(0, 5); } catch (e) { return "—"; } };
+  var abr = {}, fec = {}, reab = {}, porQuem = {};
+  d.marcas.forEach(function(m) {
+    if (!m.zona) return;
+    if (m.passo === "abertura" && !abr[m.zona]) abr[m.zona] = m.marcado_em;
+    if (m.passo === "fecho") { fec[m.zona] = m.marcado_em; porQuem[m.zona] = m.funcionario_id; }
+    if (m.passo === "reabertura") { if (!reab[m.zona]) reab[m.zona] = []; reab[m.zona].push(m.marcado_em); }
+  });
+  var feitos = {};
+  d.marcas.forEach(function(m) { if (m.plano_item_id && String(m.passo || "").indexOf("plano:") === 0) feitos[m.plano_item_id] = true; });
+  var ajZona = {}; d.ajustes.forEach(function(a) { if (a.zona) ajZona[a.zona] = a; });
+  var resZona = {}; d.resol.forEach(function(x) { if (x.zona) resZona[x.zona] = x; });
+
+  var tocadas = d.zonas.filter(function(z) { return abr[z.zona] || fec[z.zona] || ajZona[z.zona]; }).length;
+
+  return React.createElement("div", { style: caixa },
+    React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", padding: "10px 2px 8px", fontWeight: 700, letterSpacing: .4 } },
+      tocadas + " de " + d.zonas.length + (d.zonas.length === 1 ? " zona" : " zonas") + " com registo"),
+    d.zonas.map(function(z) {
+      var ini = abr[z.zona], fim = fec[z.zona], aj = ajZona[z.zona], res = resZona[z.zona];
+      var dur = (ini && fim) ? Math.round((new Date(fim) - new Date(ini)) / 60000) : null;
+      var meus = d.itens.filter(function(i) { return i.zona === z.zona; });
+      var fechada = !!fim;
+      var semRegisto = !ini && !fim && !aj;
+      return React.createElement("div", {
+        key: z.zona,
+        style: { background: "#fff", border: "1px solid " + (semRegisto ? "#F1F5F9" : "#E2EBF4"), borderRadius: 10, padding: "11px 13px", marginBottom: 7, opacity: semRegisto ? .6 : 1 }
+      },
+        React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 9 } },
+          React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C", flex: 1 } }, z.zona),
+          React.createElement("span", { style: { fontSize: 11, color: "#94A3B8", whiteSpace: "nowrap" } },
+            semRegisto ? "sem registo"
+              : (ini ? hora(ini) : "?") + " → " + (fim ? hora(fim) : "em aberto")
+                + (dur != null ? " \xB7 " + dur + " min" : "")
+                + (z.minutos ? " \xB7 previstos " + z.minutos : ""))
+        ),
+        (dur != null && z.minutos && dur < z.minutos * 0.25)
+          ? React.createElement("div", { style: { fontSize: 11, color: "#991B1B", background: "#FEF2F2", borderRadius: 6, padding: "5px 8px", marginTop: 7, fontWeight: 700 } },
+              "⚠ Muito abaixo do previsto — confirmar")
+          : null,
+        (reab[z.zona] && reab[z.zona].length)
+          ? React.createElement("div", { style: { fontSize: 11, color: "#8A6A2F", background: "#FFFBEB", borderRadius: 6, padding: "5px 8px", marginTop: 7 } },
+              "Reaberta \xE0s " + reab[z.zona].map(hora).join(", "))
+          : null,
+        meus.length ? React.createElement("div", {
+          style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "2px 16px", marginTop: 8, paddingTop: 8, borderTop: "1px solid #F1F5F9" }
+        }, meus.map(function(i) {
+          var ok = !!feitos[i.id];
+          return React.createElement("div", { key: i.id, style: { fontSize: 11.5, display: "flex", gap: 6, alignItems: "baseline" } },
+            React.createElement("span", { style: { color: ok ? "#1F7A3D" : "#CBD5E1", fontWeight: 800 } }, ok ? "✓" : "✗"),
+            React.createElement("span", { style: { color: ok ? "#475569" : "#94A3B8", textDecoration: ok ? "none" : "line-through" } }, i.tarefa),
+            i.frequencia && i.frequencia !== "visita"
+              ? React.createElement("span", { style: { color: "#94A3B8", fontSize: 10.5 } }, "\xB7 " + (PH_FREQ_LBL[i.frequencia] || i.frequencia)) : null);
+        })) : null,
+        aj ? React.createElement("div", { style: { background: "#FFF7ED", borderRadius: 7, padding: "8px 10px", fontSize: 11.5, color: "#78350F", marginTop: 8, fontStyle: "italic", lineHeight: 1.45 } },
+          React.createElement("b", { style: { fontStyle: "normal" } }, (nomeEmp(aj.funcionario_id) || "A equipa") + " registou: "),
+          (PH_MOTIVO_LBL[aj.motivo] || aj.motivo || "sem motivo"),
+          aj.nota ? " — “" + aj.nota + "”" : "") : null,
+        res ? React.createElement("div", { style: { background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: 7, padding: "7px 10px", fontSize: 11.5, color: "#15803D", marginTop: 6, fontWeight: 700 } },
+          "✓ " + ({ feita: "Dada por feita", nao_feita: "Dada por n\xE3o feita", nao_aplicava: "N\xE3o se aplicava" }[res.decisao] || res.decisao)
+          + " \xB7 " + (nomeEmp(res.decidido_por) || "Gest\xE3o")
+          + (res.decidido_em ? ", " + new Date(res.decidido_em).toLocaleDateString("pt-PT", { day: "numeric", month: "short" }) : "")) : null,
+        (aj && !res) ? React.createElement("div", { style: { fontSize: 11, color: "#92400E", background: "#FEF3C7", borderRadius: 6, padding: "5px 8px", marginTop: 6, fontWeight: 700 } },
+          "Por decidir") : null,
+        (fechada && porQuem[z.zona]) ? React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 7 } },
+          "Fechada por " + (nomeEmp(porQuem[z.zona]) || porQuem[z.zona])) : null
+      );
+    })
+  );
+}
+
 function HistoricoVisitas(props) {
   const cliente = props.cliente;
   var tolCli = (cliente && cliente.tolerancia_minutos != null) ? cliente.tolerancia_minutos : 15;
@@ -5954,6 +6066,7 @@ function HistoricoVisitas(props) {
   const [visitas, setVisitas] = useState([]);
   const [loading, setLoading] = useState(true);
   const [periodo, setPeriodo] = useState(30);
+  const [visitaAberta, setVisitaAberta] = useState(null);
   useEffect(function() {
     setLoading(true);
     const from = /* @__PURE__ */ new Date();
@@ -6048,11 +6161,11 @@ function HistoricoVisitas(props) {
     const diff = diffMin(v.t1, v.check_in);
     const cl = v.cl || [];
     const done = (v.done_tasks || []).length;
-    return /* @__PURE__ */ React.createElement("tr", { key: v.id, style: { borderBottom: "1px solid #F1F5F9" } }, /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: 600, color: "#1A3A5C", whiteSpace: "nowrap" } }, (/* @__PURE__ */ new Date(v.date + "T12:00:00")).toLocaleDateString("pt-PT", { weekday: "short", day: "numeric", month: "short" })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", color: "#64748B", whiteSpace: "nowrap" } }, v.t1, " \u2014 ", v.t2), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: v.check_in ? 700 : 400, color: v.check_in ? "#1A3A5C" : "#CBD5E1", whiteSpace: "nowrap" } }, v.check_in || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: v.check_out ? 700 : 400, color: v.check_out ? "#1A3A5C" : "#CBD5E1", whiteSpace: "nowrap" } }, v.check_out || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement(DiffBadge, { diff })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", color: "#334155" } }, (v.team || []).map(empName).join(", ") || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: done === cl.length && cl.length > 0 ? "#16A34A" : done > 0 ? "#F59E0B" : "#94A3B8" } }, cl.length > 0 ? done + "/" + cl.length : "\u2014"), v.checklist_incomplete && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: 6, fontSize: 10, color: "#EF4444", fontWeight: 700 } }, "\u26A0")), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement(Bdg, { label: v.status === "completed" ? "Conclu\xEDdo" : "Pendente", bg: v.status === "completed" ? "#DCFCE7" : "#EFF6FF", tx: v.status === "completed" ? "#15803D" : "#2E6DA4" })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, (v.fotos || []).length > 0 ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, (v.fotos || []).slice(0, 3).map(function(url, i) {
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: v.id }, /* @__PURE__ */ React.createElement("tr", { onClick: function() { setVisitaAberta(visitaAberta === v.id ? null : v.id); }, style: { borderBottom: "1px solid #F1F5F9", cursor: "pointer", background: visitaAberta === v.id ? "#F7FAFF" : "transparent" } }, /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: 600, color: "#1A3A5C", whiteSpace: "nowrap" } }, (/* @__PURE__ */ new Date(v.date + "T12:00:00")).toLocaleDateString("pt-PT", { weekday: "short", day: "numeric", month: "short" })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", color: "#64748B", whiteSpace: "nowrap" } }, v.t1, " \u2014 ", v.t2), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: v.check_in ? 700 : 400, color: v.check_in ? "#1A3A5C" : "#CBD5E1", whiteSpace: "nowrap" } }, v.check_in || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", fontWeight: v.check_out ? 700 : 400, color: v.check_out ? "#1A3A5C" : "#CBD5E1", whiteSpace: "nowrap" } }, v.check_out || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement(DiffBadge, { diff })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", color: "#334155" } }, (v.team || []).map(empName).join(", ") || "\u2014"), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: done === cl.length && cl.length > 0 ? "#16A34A" : done > 0 ? "#F59E0B" : "#94A3B8" } }, cl.length > 0 ? done + "/" + cl.length : "\u2014"), v.checklist_incomplete && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: 6, fontSize: 10, color: "#EF4444", fontWeight: 700 } }, "\u26A0")), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, /* @__PURE__ */ React.createElement(Bdg, { label: v.status === "completed" ? "Conclu\xEDdo" : "Pendente", bg: v.status === "completed" ? "#DCFCE7" : "#EFF6FF", tx: v.status === "completed" ? "#15803D" : "#2E6DA4" })), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px" } }, (v.fotos || []).length > 0 ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, (v.fotos || []).slice(0, 3).map(function(url, i) {
       return /* @__PURE__ */ React.createElement("img", { key: i, src: url, onClick: function() {
         window.open(url, "_blank");
       }, style: { width: 32, height: 32, objectFit: "cover", borderRadius: 4, cursor: "pointer", border: "1px solid #E2EBF4" } });
-    }), (v.fotos || []).length > 3 && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", alignSelf: "center" } }, "+", (v.fotos || []).length - 3)) : /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#CBD5E1" } }, "\u2014")), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", maxWidth: 200 } }, v.nota_colaborador ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#334155", background: "#FEF9C3", borderRadius: 6, padding: "3px 8px", display: "inline-block" } }, "\uD83D\uDCDD ", v.nota_colaborador) : /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#CBD5E1" } }, "\u2014")));
+    }), (v.fotos || []).length > 3 && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", alignSelf: "center" } }, "+", (v.fotos || []).length - 3)) : /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#CBD5E1" } }, "\u2014")), /* @__PURE__ */ React.createElement("td", { style: { padding: "10px 10px", maxWidth: 200 } }, v.nota_colaborador ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#334155", background: "#FEF9C3", borderRadius: 6, padding: "3px 8px", display: "inline-block" } }, "\uD83D\uDCDD ", v.nota_colaborador) : /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#CBD5E1" } }, "\u2014"))), visitaAberta === v.id ? /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 10, style: { padding: "0 10px 12px", borderBottom: "1px solid #E2EBF4" } }, /* @__PURE__ */ React.createElement(VisitaDetalhe, { visita: v, cliente: cliente, emps: emps }))) : null);
   })))));
 }
 function NotasInternasSel(props) {
