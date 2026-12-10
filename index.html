@@ -6120,7 +6120,7 @@ async function phDossieMes(cliente, mes, emps) {
     + ".pil{font-size:8.2px;font-weight:800;color:#2E6DA4;background:#EAF2FB;border-radius:4px;padding:2px 6px;white-space:nowrap}"
     + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}"
     + ".nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}"
-    + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:20px}"
+    + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:20px;break-inside:avoid;page-break-inside:avoid}"
     + ".sl{border-top:1px solid #9FADBC;padding-top:6px;font-size:9.2px;color:#5D7086;line-height:1.6}"
     + ".ft{margin-top:14px;border-top:1px solid #E4EBF2;padding-top:6px;display:flex;justify-content:space-between;font-size:7.4px;color:#A3AEBC}"
     + ".nt{font-size:9px;color:#8795A6;line-height:1.65;margin-top:12px}"
@@ -6772,13 +6772,13 @@ function phImprimirPlano(cliente, zonas, itens) {
     + ".av{background:#FEF2F2;border:1.2px solid #E8B4B4;border-radius:7px;padding:10px 12px;font-size:10px;color:#7F1D1D;line-height:1.6;margin-bottom:13px}"
     + ".av b{color:#5E1414}"
     + "h2{font-size:8.6px;font-weight:900;color:#fff;background:#143055;letter-spacing:1px;padding:4px 9px;border-radius:4px;margin:0 0 9px}"
-    + ".zona{border:1.1px solid #CFDAE5;border-radius:8px;padding:9px 11px;margin-bottom:8px;break-inside:avoid;page-break-inside:avoid}"
-    + ".zh{display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:1px solid #EDF2F7;padding-bottom:6px;margin-bottom:6px}"
+    + ".zona{border:1.1px solid #CFDAE5;border-radius:8px;padding:7px 10px;margin-bottom:6px;break-inside:avoid;page-break-inside:avoid}"
+    + ".zh{display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:1px solid #EDF2F7;padding-bottom:5px;margin-bottom:5px}"
     + ".zn{font-size:12.5px;font-weight:900;color:#143055}"
     + ".zm{font-size:9px;color:#8795A6;white-space:nowrap}.zm b{color:#2E6DA4}"
     + ".inst{background:#FFF9EE;border-left:2.5px solid #E0B872;border-radius:4px;padding:6px 9px;font-size:9px;color:#7A5E27;line-height:1.5;margin-bottom:7px}"
     + "table{width:100%;border-collapse:collapse}"
-    + ".tz td{padding:3.5px 6px;border-bottom:1px solid #F4F8FB;vertical-align:top;line-height:1.35}"
+    + ".tz td{padding:2.8px 6px;border-bottom:1px solid #F4F8FB;vertical-align:top;line-height:1.3}"
     + ".tz tr.fq td{background:#EDF3F9;color:#2E6DA4;font-weight:900;font-size:7.8px;letter-spacing:.7px;text-transform:uppercase;padding:3px 7px;border:none}"
     + ".tk{width:48%;color:#243B55;font-size:9.4px}"
     + ".nt{font-size:8.2px;color:#95A3B4;font-style:italic;margin-top:1px;line-height:1.4}"
@@ -6791,7 +6791,8 @@ function phImprimirPlano(cliente, zonas, itens) {
     + ".zs{color:#5D7086;font-size:8.8px}"
     + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}"
     + ".nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}"
-    + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:18px}"
+    + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:16px}"
+    + ".fim{break-inside:avoid;page-break-inside:avoid}"
     + ".sl{border-top:1px solid #9FADBC;padding-top:6px;font-size:9px;color:#5D7086;line-height:1.6}"
     + ".ft{margin-top:14px;border-top:1px solid #E4EBF2;padding-top:6px;display:flex;justify-content:space-between;font-size:7.4px;color:#A3AEBC}"
     + "@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}"
@@ -6807,10 +6808,11 @@ function phImprimirPlano(cliente, zonas, itens) {
     + "</div>"
     + (temCloro ? '<div class="av"><b>Regra de segurança química, em todas as zonas e em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita. As fichas de dados de segurança de todos os produtos abaixo estão disponíveis a pedido.</div>' : "")
     + "<h2>O QUE SE FAZ, ZONA A ZONA</h2>" + zonasHtml
+    + '<div class="fim">'
     + (prodRows ? '<h2>PRODUTOS UTILIZADOS NESTE ESPAÇO</h2><table class="tp"><tr><th style="width:17%">PRODUTO</th><th style="width:19%">NATUREZA</th><th style="width:30%">COMPOSIÇÃO</th><th>ONDE ENTRA</th></tr>' + prodRows + "</table>" : "")
     + '<div class="sig"><div class="sl"><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência</div>'
     + '<div class="sl"><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>'
-    + '<div class="ft"><span>SamorClean by Fragancelines, Lda · NIF 516814281</span><span>Plano de Higienização · ' + nome + " · " + esc(hoje) + "</span></div>"
+    + '<div class="ft"><span>SamorClean by Fragancelines, Lda · NIF 516814281</span><span>Plano de Higienização · ' + nome + " · " + esc(hoje) + "</span></div></div>"
     + "<scr" + "ipt>window.onload=function(){window.print();}</scr" + "ipt></body></html>";
 
   var win = window.open("", "_blank");
