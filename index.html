@@ -16094,6 +16094,15 @@ function ChecklistPlano(props) {
   // zona deixa de se poder fechar: quem decide o que lhe acontece e a gestao, pelo
   // alarme do inicio. A visita termina na mesma. (9/Dez/2026)
   var zonaTrancada = function(zona) { return phImpeditivo(ajustados[zona]); };
+  // Um toque acidental fecha uma zona que nao foi feita. Reabrir nao apaga nada:
+  // escreve-se uma marcacao de reabertura com a hora e quem a fez, e so depois o
+  // fecho fica sem efeito. O rasto tem de sobreviver. (10/Dez/2026)
+  async function reabrirZona(zona) {
+    if (!window.confirm("Reabrir " + zona + "?\n\nO fecho fica registado como desfeito, com a hora. A zona volta a ficar por fazer.")) return;
+    await marcar(zona, "reabertura", true);
+    await marcar(zona, "fecho", false);
+    setAberta(null);
+  }
   var porFazer = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho"); });
   var porResolver = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho") && !ajustados[z.zona]; });
   var minutosQueFaltam = porFazer.reduce(function(s, z) { return s + (parseInt(z.minutos, 10) || 0); }, 0);
@@ -16263,6 +16272,10 @@ function ChecklistPlano(props) {
               React.createElement("button", { style: btnOff, disabled: true }, "Fechar zona",
                 React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "recado enviado: " + (PH_MOTIVO_LBL[ajustados[z.zona]] || ajustados[z.zona]))),
               React.createElement("div", { style: sub }, "Esta zona fica por fazer. A gerência vê o recado e decide o que lhe acontece. Podes terminar a visita."))
+          : marcado(z.zona, "fecho")
+          ? React.createElement("div", null,
+              React.createElement("button", { style: Object.assign({}, btnS, { borderColor: "#C6B088", color: "#8A6A2F" }), onClick: function() { reabrirZona(z.zona); } }, "Reabrir zona"),
+              React.createElement("div", { style: sub }, "Esta zona já está fechada. Reabre só se a fechaste sem querer — fica registado que foi reaberta."))
           : React.createElement("button", {
               style: btnP,
               onClick: function() {
