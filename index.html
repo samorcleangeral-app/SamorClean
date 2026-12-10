@@ -15635,6 +15635,95 @@ function phDevidaHoje(item, ultimaIso) {
 // Os outros dizem que a zona nao foi feita, ou nao foi toda: esses tem de subir a
 // gestao mesmo que a zona apareca fechada, senao ficam dois numeros a dizer coisas
 // diferentes sobre a mesma zona. (8/Dez/2026)
+// ─────────────────────────────────────────────────────────────────────────────
+// Coerencia entre os dois relogios de uma visita: a picagem no cliente e as
+// aberturas/fechos de zona. A soma das zonas PODE passar a picagem quando esta
+// la mais do que uma pessoa (zonas em paralelo), por isso nao se comparam totais.
+// Comparam-se tres padroes que nao dependem de quantas pessoas estavam. (10/Dez/2026)
+// ─────────────────────────────────────────────────────────────────────────────
+var PH_CACHO_SEG = 120;    // fechos dentro desta janela contam como cacho
+var PH_CACHO_MIN_N = 3;    // a partir de quantos fechos seguidos e suspeito
+var PH_RAPIDA_FRAC = 0.25; // abaixo desta fraccao do previsto e depressa de mais
+var PH_GRACA_MIN = 5;      // tolerancia fora da janela da picagem
+
+function phMinDoDia(d) { return d.getHours() * 60 + d.getMinutes(); }
+function phHoraMin(hhmm) {
+  if (!hhmm) return null;
+  var p = String(hhmm).split(":");
+  if (p.length < 2) return null;
+  var m = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+  return isNaN(m) ? null : m;
+}
+
+function phIncoerencias(marcas, zonasPlano, checkIn, checkOut) {
+  var achados = [];
+  var lista = (marcas || []).filter(function(m) { return m.marcado_em; });
+  if (!lista.length) return achados;
+
+  // 1. fechos em cacho
+  var fechos = lista.filter(function(m) { return m.passo === "fecho"; })
+    .map(function(m) { return { zona: m.zona, t: new Date(m.marcado_em).getTime() }; })
+    .filter(function(x) { return !isNaN(x.t); })
+    .sort(function(a, b) { return a.t - b.t; });
+  var grupo = [];
+  var maior = [];
+  for (var i = 0; i < fechos.length; i++) {
+    if (!grupo.length || (fechos[i].t - grupo[grupo.length - 1].t) <= PH_CACHO_SEG * 1000) grupo.push(fechos[i]);
+    else { if (grupo.length > maior.length) maior = grupo; grupo = [fechos[i]]; }
+  }
+  if (grupo.length > maior.length) maior = grupo;
+  if (maior.length >= PH_CACHO_MIN_N) {
+    var segs = Math.round((maior[maior.length - 1].t - maior[0].t) / 1000);
+    achados.push({ tipo: "cacho", n: maior.length, segundos: segs,
+      zonas: maior.map(function(x) { return x.zona; }),
+      texto: maior.length + " zonas fechadas em " + segs + "s" });
+  }
+
+  // 2. zona fechada depressa de mais face ao previsto
+  var prev = {};
+  (zonasPlano || []).forEach(function(z) { if (z.zona && z.minutos) prev[z.zona] = z.minutos; });
+  var abr = {};
+  lista.forEach(function(m) {
+    if (m.passo === "abertura" && m.zona) {
+      var t = new Date(m.marcado_em).getTime();
+      if (!isNaN(t) && (abr[m.zona] == null || t < abr[m.zona])) abr[m.zona] = t;
+    }
+  });
+  var rapidas = [];
+  lista.forEach(function(m) {
+    if (m.passo !== "fecho" || !m.zona || abr[m.zona] == null || !prev[m.zona] || prev[m.zona] < 5) return;
+    var dur = (new Date(m.marcado_em).getTime() - abr[m.zona]) / 60000;
+    if (dur >= 0 && dur < prev[m.zona] * PH_RAPIDA_FRAC) {
+      rapidas.push({ zona: m.zona, real: Math.round(dur), previsto: prev[m.zona] });
+    }
+  });
+  if (rapidas.length) {
+    achados.push({ tipo: "rapida", zonas: rapidas.map(function(r) { return r.zona; }), detalhe: rapidas,
+      texto: rapidas.map(function(r) { return r.zona + " em " + r.real + " min de " + r.previsto; }).join("; ") });
+  }
+
+  // 3. marcacoes fora da janela da picagem (a janela pode passar da meia-noite)
+  var ini = phHoraMin(checkIn), fim = phHoraMin(checkOut);
+  if (ini != null && fim != null) {
+    if (fim < ini) fim += 1440;
+    var fora = [];
+    lista.forEach(function(m) {
+      var d = new Date(m.marcado_em);
+      if (isNaN(d.getTime())) return;
+      var mm = phMinDoDia(d);
+      if (mm + 1440 >= ini - PH_GRACA_MIN && mm + 1440 <= fim + PH_GRACA_MIN) return; // madrugada
+      if (mm >= ini - PH_GRACA_MIN && mm <= fim + PH_GRACA_MIN) return;
+      fora.push(m.zona || m.passo);
+    });
+    if (fora.length) {
+      var u = fora.filter(function(x, i2) { return fora.indexOf(x) === i2; });
+      achados.push({ tipo: "fora_janela", n: fora.length, zonas: u,
+        texto: fora.length + (fora.length === 1 ? " marcação fora" : " marcações fora") + " da janela da picagem" });
+    }
+  }
+  return achados;
+}
+
 var PH_MOTIVO_IMPEDITIVO = { nao_consegui: true, faltou_material: true, zona_ocupada: true, outro: true, demorei_mais: false };
 function phImpeditivo(motivo) { return !!PH_MOTIVO_IMPEDITIVO[motivo]; }
 var PH_MOTIVO_LBL = { nao_consegui: "n\u00E3o conseguiu", faltou_material: "faltou material", demorei_mais: "demorou mais", zona_ocupada: "zona ocupada", outro: "outro motivo" };
@@ -17238,10 +17327,11 @@ function ClientPortal(props) {
         // mas se ficarem zonas sem fecho e sem ajuste, fica registado para a gestao
         // ir ver. O alarme do inicio le o checklist_incomplete. (8/Dez/2026)
         var zonasEmFalta = [];
+        var incoerencias = [];
         if (temPlano) {
           try {
             var rz = await Promise.all([
-              db.list("checklist_lalf_marcacoes", "?select=passo,zona&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true"),
+              db.list("checklist_lalf_marcacoes", "?select=passo,zona,marcado_em&servico_id=eq." + encodeURIComponent(job.id) + "&feito=is.true"),
               db.list("plano_ajustes", "?select=zona&servico_id=eq." + encodeURIComponent(job.id))
             ]);
             var fechadas = {}, comRecado = {};
@@ -17252,6 +17342,8 @@ function ClientPortal(props) {
             zonasEmFalta = planoCliente.zonas.filter(function(z) {
               return !fechadas[z.zona] || comRecado[z.zona];
             }).map(function(z) { return z.zona; });
+            // Os dois relogios da visita tem de bater certo. (10/Dez/2026)
+            incoerencias = phIncoerencias(rz[0] || [], planoCliente.zonas, job.check_in, time);
           } catch (e) { console.warn("verificar zonas do plano:", e); }
         }
         if (zonasLalf && Array.isArray(zonasLalf) && !justificacao && !temPlano) {
@@ -17272,13 +17364,17 @@ function ClientPortal(props) {
         }
         const time = (/* @__PURE__ */ new Date()).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
         const patch = { check_out: time, status: "completed" };
-        if (!checklistComplete || zonasEmFalta.length > 0) patch.checklist_incomplete = true;
+        if (!checklistComplete || zonasEmFalta.length > 0 || incoerencias.length > 0) patch.checklist_incomplete = true;
         // O alarme do inicio le a ausencias_confirmacao, nao o checklist_incomplete.
         // Sem plano o motivo e o que a pessoa escreveu; com plano sao as zonas que
         // ficaram abertas, porque ai ja se perguntou zona a zona. (8/Dez/2026)
         var motivoAviso = justificacao || (zonasEmFalta.length
           ? zonasEmFalta.length + (zonasEmFalta.length === 1 ? " zona sem fecho: " : " zonas sem fecho: ") + zonasEmFalta.join(", ")
           : "");
+        if (incoerencias.length) {
+          var txtInc = incoerencias.map(function(x) { return x.texto; }).join(" · ");
+          motivoAviso = motivoAviso ? (motivoAviso + " · " + txtInc) : ("Registo por confirmar: " + txtInc);
+        }
         if (justificacao) patch.lalf_incompleto_justif = justificacao;
         if (motivoAviso) {
           try {
