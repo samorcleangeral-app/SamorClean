@@ -5964,7 +5964,12 @@ async function phDossieMes(cliente, mes, emps) {
 
   var ano = parseInt(mes.slice(0, 4), 10), m0 = parseInt(mes.slice(5, 7), 10);
   var nDias = new Date(ano, m0, 0).getDate();
-  var ini = mes + "-01", fim = mes + "-" + String(nDias).padStart(2, "0");
+  var ini = mes + "-01", fimMes = mes + "-" + String(nDias).padStart(2, "0");
+  // Um dossie nao acusa falhas em dias que ainda nao chegaram: o periodo acaba
+  // hoje quando o mes ainda vai a meio. (10/Dez/2026)
+  var hojeIso = localDateStr();
+  var emCurso = fimMes > hojeIso;
+  var fim = emCurso ? hojeIso : fimMes;
   var cid = encodeURIComponent(cliente.id);
 
   function pedir(t, q) { return db.list(t, q).catch(function() { return []; }); }
@@ -6002,7 +6007,22 @@ async function phDossieMes(cliente, mes, emps) {
   var ajPorServico = {};
   ajustes.forEach(function(a) { (ajPorServico[a.servico_id] = ajPorServico[a.servico_id] || []).push(a); });
 
+  function minutosVisita(s) {
+    if (!s.check_in || !s.check_out) return 0;
+    var a = s.check_in.split(":"), b = s.check_out.split(":");
+    var m1 = parseInt(a[0], 10) * 60 + parseInt(a[1], 10);
+    var m2 = parseInt(b[0], 10) * 60 + parseInt(b[1], 10);
+    if (isNaN(m1) || isNaN(m2)) return 0;
+    if (m2 < m1) m2 += 1440;
+    return m2 - m1;
+  }
   var feitas = servicos.filter(function(s) { return !!s.check_out; });
+  var minutosTotais = servicos.reduce(function(t, s) { return t + minutosVisita(s); }, 0);
+  function hm(min) {
+    if (!min) return "\u2014";
+    var h = Math.floor(min / 60), m = min % 60;
+    return h ? (h + "h" + String(m).padStart(2, "0")) : (m + " min");
+  }
   var totalZonasFechadas = 0;
   servicos.forEach(function(s) { totalZonasFechadas += Object.keys((porServico[s.id] || {}).fec || {}).length; });
   var totalAccoes = marcas.filter(function(x) { return String(x.passo || "").indexOf("plano:") === 0; }).length;
@@ -6030,24 +6050,49 @@ async function phDossieMes(cliente, mes, emps) {
   }
 
   // ── tabela das visitas ──
+  var minZona = {};
+  zonas.forEach(function(z) { if (z.zona) minZona[z.zona] = z.minutos; });
   var linhas = servicos.map(function(s) {
-    var p = porServico[s.id] || { abr: {}, fec: {} };
-    var zf = Object.keys(p.fec);
+    var pp = porServico[s.id] || { abr: {}, fec: {} };
+    var zf = Object.keys(pp.fec);
     var quem = nomeEmp(s.check_in_emp) || (s.team || []).map(nomeEmp).filter(Boolean).join(", ") || "—";
     var aj = ajPorServico[s.id] || [];
     var dt = new Date(s.date + "T12:00:00");
-    var lbl = dt.toLocaleDateString("pt-PT", { day: "numeric", weekday: "short" });
-    var detalhe = zf.length
-      ? zf.sort().join(" · ")
-      : (s.check_out ? "sem registo de zonas" : "visita não realizada");
-    if (aj.length) {
-      detalhe += '<div class="oc">' + aj.map(function(a) {
-        return esc(a.zona) + ": " + esc(PH_MOTIVO_LBL[a.motivo] || a.motivo) + (a.nota ? " — " + esc(a.nota) : "");
-      }).join(" · ") + "</div>";
+    var lbl = dt.toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long" });
+    var dur = minutosVisita(s);
+
+    if (!s.check_in && !zf.length) {
+      return '<div class="vs vazio"><div class="vh"><span class="vd">' + esc(lbl) + '</span><span class="vq">visita não realizada</span></div></div>';
     }
-    return "<tr><td class='dia'>" + esc(lbl) + "</td><td>" + esc(quem) + "</td><td class='c'>"
-      + (s.check_in ? esc(s.check_in) + " — " + esc(s.check_out || "—") : "—")
-      + "</td><td class='c'><b>" + zf.length + "/" + zonas.length + "</b></td><td class='zs'>" + detalhe + "</td></tr>";
+
+    // Cada zona com a sua abertura, o seu fecho e o tempo que levou — e o previsto
+    // ao lado. É isto que faz do documento uma prova e não um resumo. (10/Dez/2026)
+    var zl = zonas.filter(function(z) { return pp.fec[z.zona] || pp.abr[z.zona]; }).map(function(z) {
+      var a = pp.abr[z.zona], f = pp.fec[z.zona];
+      var mm = (a && f) ? Math.round((new Date(f) - new Date(a)) / 60000) : null;
+      var prev = minZona[z.zona];
+      return '<div class="zl"><span class="zz">' + esc(z.zona) + '</span><span class="zt">'
+        + (a ? hora(a) : "?") + " → " + (f ? hora(f) : "em aberto")
+        + (mm != null ? ' <b>' + mm + " min</b>" : "")
+        + (prev ? ' <span class="zp">previstos ' + prev + "</span>" : "")
+        + "</span></div>";
+    }).join("");
+
+    var naoFeitas = zonas.filter(function(z) { return !pp.fec[z.zona] && !pp.abr[z.zona]; });
+    var oc = aj.map(function(a) {
+      return '<div class="oc">' + esc(a.zona) + ": " + esc(PH_MOTIVO_LBL[a.motivo] || a.motivo)
+        + (a.nota ? " — " + esc(a.nota) : "") + "</div>";
+    }).join("");
+
+    return '<div class="vs"><div class="vh"><span class="vd">' + esc(lbl) + '</span>'
+      + '<span class="vq">' + esc(quem) + '</span>'
+      + '<span class="vt">' + (s.check_in ? esc(s.check_in) + " → " + esc(s.check_out || "em aberto") : "—")
+      + (dur ? " · " + esc(hm(dur)) : "") + '</span>'
+      + '<span class="vn">' + zf.length + "/" + zonas.length + ' zonas</span></div>'
+      + (zl ? '<div class="zls">' + zl + "</div>" : '<div class="oc">sem registo de zonas</div>')
+      + oc
+      + (naoFeitas.length ? '<div class="nf">Sem registo nesta visita: ' + esc(naoFeitas.map(function(z) { return z.zona; }).join(", ")) + "</div>" : "")
+      + "</div>";
   }).join("");
 
   // ── periodicas ──
@@ -6115,6 +6160,19 @@ async function phDossieMes(cliente, mes, emps) {
     + "th{text-align:left;font-size:7.6px;font-weight:800;color:#8795A6;letter-spacing:.6px;padding:0 6px 5px;border-bottom:1.3px solid #CFDAE5}"
     + "td{padding:5px 6px;border-bottom:1px solid #EDF2F7;color:#2B3F57;vertical-align:top;line-height:1.4}"
     + "td.c,th.c{text-align:center}.dia{font-weight:800;color:#143055;white-space:nowrap}"
+    + ".vs{border:1.1px solid #CFDAE5;border-radius:8px;padding:8px 11px;margin-bottom:7px;break-inside:avoid;page-break-inside:avoid}"
+    + ".vs.vazio{border-style:dashed;border-color:#E2EBF4;padding:6px 11px}"
+    + ".vh{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;border-bottom:1px solid #EDF2F7;padding-bottom:5px;margin-bottom:6px}"
+    + ".vd{font-size:11.5px;font-weight:900;color:#143055;text-transform:capitalize;flex:1}"
+    + ".vq{font-size:9.6px;color:#2E6DA4;font-weight:700}"
+    + ".vt{font-size:9.6px;color:#5D7086;font-weight:700;white-space:nowrap}"
+    + ".vn{font-size:9px;color:#8795A6;white-space:nowrap}"
+    + ".zls{display:grid;grid-template-columns:1fr 1fr;gap:1px 18px}"
+    + ".zl{display:flex;justify-content:space-between;gap:8px;padding:2.4px 0;border-bottom:1px solid #F6F9FC}"
+    + ".zz{font-size:9.4px;color:#243B55}"
+    + ".zt{font-size:9px;color:#8795A6;white-space:nowrap}.zt b{color:#2E6DA4}"
+    + ".zp{color:#B9C4D0}"
+    + ".nf{font-size:8.6px;color:#95A3B4;margin-top:6px;font-style:italic}"
     + ".zs{color:#5D7086;font-size:8.8px}"
     + ".oc{color:#8A5A14;font-size:8.4px;margin-top:3px;font-style:italic}"
     + ".pil{font-size:8.2px;font-weight:800;color:#2E6DA4;background:#EAF2FB;border-radius:4px;padding:2px 6px;white-space:nowrap}"
@@ -6146,7 +6204,8 @@ async function phDossieMes(cliente, mes, emps) {
     + '<div class="box"><div><div class="lb">PERÍODO ABRANGIDO</div><div class="vl"><b>'
     + esc(new Date(ano, m0 - 1, 1).toLocaleDateString("pt-PT", { day: "numeric", month: "long" })) + " a "
     + esc(new Date(ano, m0 - 1, nDias).toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }))
-    + '</b><br>' + servicos.length + " visitas previstas no período</div></div>"
+    + '</b>' + (emCurso ? ' <span style="color:#B06D12;font-weight:800">· mês em curso</span>' : "")
+    + '<br>' + servicos.length + " visitas previstas at" + (emCurso ? "é hoje" : "é ao fim do mês") + "</div></div>"
     + '<div><div class="lb">PLANO EM VIGOR</div><div class="vl"><b>' + zonas.length + " zonas · " + itens.length
     + " acções definidas</b><br>Plano de higienização anexo a este registo</div></div></div>"
 
@@ -6155,7 +6214,7 @@ async function phDossieMes(cliente, mes, emps) {
     + '<div class="k"><div class="n">' + feitas.length + " / " + servicos.length + '</div><div class="p">'
     + (servicos.length ? Math.round(feitas.length / servicos.length * 100) + "%" : "—") + '</div><div class="l">visitas realizadas</div></div>'
     + '<div class="k"><div class="n">' + totalZonasFechadas + '</div><div class="l">zonas intervencionadas</div></div>'
-    + '<div class="k"><div class="n">' + totalAccoes + '</div><div class="l">acções registadas</div></div>'
+    + '<div class="k"><div class="n">' + hm(minutosTotais) + '</div><div class="l">tempo total no local</div></div>'
     + '<div class="k"><div class="n">' + nPeriodicas + '</div><div class="l">tarefas periódicas executadas</div></div>'
     + "</div>"
 
@@ -6166,9 +6225,8 @@ async function phDossieMes(cliente, mes, emps) {
     + assina + rodape(1, 3) + "</div>"
 
     + '<div class="pg">' + cab(nome + " · " + esc(mesLbl))
-    + "<h2>REGISTO DE VISITAS</h2>"
-    + "<table><tr><th style='width:62px'>DIA</th><th style='width:120px'>EXECUTADO POR</th><th class='c' style='width:92px'>ENTRADA — SAÍDA</th><th class='c' style='width:50px'>ZONAS</th><th>ZONAS INTERVENCIONADAS</th></tr>"
-    + linhas + "</table>"
+    + "<h2>REGISTO DE VISITAS, ZONA A ZONA</h2>"
+    + linhas
     + (perRows ? "<h2>TAREFAS PERIÓDICAS EXECUTADAS NO PERÍODO</h2><table><tr><th>TAREFA</th><th style='width:120px'>ZONA</th><th class='c' style='width:86px'>FREQUÊNCIA</th><th class='c' style='width:130px'>DATAS DE EXECUÇÃO</th></tr>" + perRows + "</table>" : "")
     + rodape(2, 3) + "</div>"
 
