@@ -4610,7 +4610,7 @@ function Routes() {
   const START_H = 7;
   const END_H = 20;
   const HOUR_PX = 64;
-  const DIAS_SHORT = ["Seg", "Ter", "Qua", "Qui", "Sex", "S\xE1b"];
+  const DIAS_SHORT = ["Seg", "Ter", "Qua", "Qui", "Sex", "S\xE1b", "Dom"];
   function timeToMin(t) {
     if (!t) return 0;
     const p = t.split(":");
@@ -5252,7 +5252,7 @@ function Routes() {
           (novaVolta.frequencia === "semanal" || novaVolta.frequencia === "quinzenal" || novaVolta.frequencia === "mensal_enesimo") && /* @__PURE__ */ React.createElement("div", null,
             /* @__PURE__ */ React.createElement("label", { style: lbl }, "Dia da semana"),
             /* @__PURE__ */ React.createElement("select", { style: inp, value: novaVolta.dia_semana, onChange: function(e) { setAplicarDesde(""); setNovaVolta(Object.assign({}, novaVolta, { dia_semana: e.target.value })); } },
-              diasNomes.slice(0, 6).map(function(d, i) { return /* @__PURE__ */ React.createElement("option", { key: i, value: i }, d); })
+              diasNomes.map(function(d, i) { return /* @__PURE__ */ React.createElement("option", { key: i, value: i }, d); })
             )
           ),
           novaVolta.frequencia === "mensal_dia_fixo" && /* @__PURE__ */ React.createElement("div", null,
@@ -8961,15 +8961,31 @@ function QuadroOperacional() {
   const [dataView, setDataView] = useState(today);
   const [showTimeline, setShowTimeline] = useState(false);
   const [verInativosQO, setVerInativosQO] = useState(false);
+  // O progresso ao vivo: zonas do plano por cliente, marcacoes e recados por servico.
+  const jobsRef = React.useRef([]);
+  const [zonasPorCliente, setZonasPorCliente] = useState({});
+  const [marcasPorServico, setMarcasPorServico] = useState({});
+  const [recadosPorServico, setRecadosPorServico] = useState({});
   function load() {
     var nowStr = new Date().toISOString();
     Promise.all([
       db.list("servicos", "?select=*&" + (dataView === today ? phQueryDoisDias(dataView) : "date=eq." + dataView) + "&order=t1"),
       db.list("funcionarios", "?select=*&order=name"),
-      db.list("notas_operacionais", "?select=*&order=created_at.desc")
+      db.list("notas_operacionais", "?select=*&order=created_at.desc"),
+      db.list("plano_zonas", "?select=client_id,zona,minutos&ativo=is.true&order=ordem")
     ]).then(function(r) {
       var empList = r[1] || [];
-      setJobs(dataView === today ? phFiltraAgora(r[0], dataView) : (r[0] || []));
+      var porCliente = {};
+      (r[3] || []).forEach(function(z) {
+        if (!z.client_id || !z.zona) return;
+        if (!porCliente[z.client_id]) porCliente[z.client_id] = [];
+        porCliente[z.client_id].push({ zona: z.zona, minutos: z.minutos });
+      });
+      setZonasPorCliente(porCliente);
+      var visiveis = dataView === today ? phFiltraAgora(r[0], dataView) : (r[0] || []);
+      jobsRef.current = visiveis;
+      setJobs(visiveis);
+      carregarProgresso(visiveis);
       setEmps(empList);
       setSelEmp(function(prev) { return prev || (empList.length > 0 ? empList[0] : null); });
       setNotas((r[2] || []).filter(function(n) { return !n.expires_at || n.expires_at >= nowStr; }));
@@ -8977,6 +8993,56 @@ function QuadroOperacional() {
       setLastUpdate(new Date());
     });
   }
+  // Segunda volta: so os servicos que estao em vista, nao a tabela toda.
+  function carregarProgresso(lista) {
+    var ids = (lista || []).map(function(j) { return j.id; }).filter(Boolean);
+    if (ids.length === 0) { setMarcasPorServico({}); setRecadosPorServico({}); return; }
+    var inIds = "(" + ids.map(function(x) { return '"' + x + '"'; }).join(",") + ")";
+    Promise.all([
+      db.list("checklist_lalf_marcacoes", "?select=servico_id,zona,passo,feito,marcado_em&servico_id=in." + encodeURIComponent(inIds)),
+      db.list("plano_ajustes", "?select=servico_id,zona,motivo,nota&servico_id=in." + encodeURIComponent(inIds))
+    ]).then(function(rr) {
+      var mp = {};
+      (rr[0] || []).forEach(function(m) {
+        if (!m.servico_id || !m.zona || m.feito !== true) return;      // feito=false desfaz
+        if (!mp[m.servico_id]) mp[m.servico_id] = { abr: {}, fec: {} };
+        if (m.passo === "abertura") {
+          var t = mp[m.servico_id].abr[m.zona];
+          if (!t || m.marcado_em < t) mp[m.servico_id].abr[m.zona] = m.marcado_em;  // a primeira abertura
+        } else if (m.passo === "fecho") {
+          mp[m.servico_id].fec[m.zona] = m.marcado_em;
+        }
+      });
+      var rp = {};
+      (rr[1] || []).forEach(function(a) {
+        if (!a.servico_id) return;
+        if (!rp[a.servico_id]) rp[a.servico_id] = [];
+        rp[a.servico_id].push(a);
+      });
+      setMarcasPorServico(mp);
+      setRecadosPorServico(rp);
+      setLastUpdate(new Date());   // o "ha X min" tem de andar com as marcacoes, nao so com o load
+    }).catch(function() { /* o quadro nao parte por causa do progresso */ });
+  }
+
+  // O que mostrar por servico. Sem plano nao ha barra: o cliente diz o que e.
+  function progressoDoJob(j, agoraMs) {
+    var zonas = zonasPorCliente[j.client_id] || [];
+    if (zonas.length === 0) return { semPlano: true };
+    var m = marcasPorServico[j.id] || { abr: {}, fec: {} };
+    var feitas = zonas.filter(function(z) { return !!m.fec[z.zona]; }).length;
+    var abertaAgora = null;
+    zonas.forEach(function(z) {
+      if (m.abr[z.zona] && !m.fec[z.zona] && !abertaAgora) {
+        var ini = new Date(m.abr[z.zona]).getTime();
+        abertaAgora = { zona: z.zona, minutos: isNaN(ini) ? null : Math.max(0, Math.round((agoraMs - ini) / 60000)), previsto: z.minutos };
+      }
+    });
+    var recs = (recadosPorServico[j.id] || []).filter(function(a) { return phImpeditivo(a.motivo); });
+    return { semPlano: false, total: zonas.length, feitas: feitas,
+      pct: Math.round(feitas / zonas.length * 100), agora: abertaAgora, recados: recs };
+  }
+
   const [liveConnected, setLiveConnected] = useState(false);
   // Quando o dia roda a meia-noite com o quadro aberto, o dataView ficava em
   // ontem e as actualizacoes ao vivo paravam em silencio. Agora acompanha.
@@ -8994,6 +9060,8 @@ function QuadroOperacional() {
       channel = supabaseRT.channel("quadro-operacional")
         .on("postgres_changes", { event: "*", schema: "public", table: "servicos" }, function() { load(); })
         .on("postgres_changes", { event: "*", schema: "public", table: "notas_operacionais" }, function() { load(); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "checklist_lalf_marcacoes" }, function() { carregarProgresso(jobsRef.current); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "plano_ajustes" }, function() { carregarProgresso(jobsRef.current); })
         .subscribe(function(status) { setLiveConnected(status === "SUBSCRIBED"); });
     }
     return function() { clearInterval(interval); if (channel) supabaseRT.removeChannel(channel); };
@@ -9090,8 +9158,13 @@ function QuadroOperacional() {
             /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { flex: 1, padding: "14px 16px", borderLeft: "4px solid " + cor, marginBottom: 0 }) },
               /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 } },
                 /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, j.cn),
-                /* @__PURE__ */ React.createElement(Bdg, { label: j.status === "completed" ? "Conclu\xEDdo" : emCurso ? "\uD83D\uDFE2 Em curso" : "Agendado", bg: j.status === "completed" ? "#DCFCE7" : emCurso ? "#DBEAFE" : "#FEF3C7", tx: j.status === "completed" ? "#15803D" : emCurso ? "#1D4ED8" : "#92400E" })
+                /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 5, alignItems: "flex-end", flexShrink: 0 } },
+                  /* @__PURE__ */ React.createElement(Bdg, { label: j.status === "completed" ? "Conclu\xEDdo" : emCurso ? "\uD83D\uDFE2 Em curso" : "Agendado", bg: j.status === "completed" ? "#DCFCE7" : emCurso ? "#DBEAFE" : "#FEF3C7", tx: j.status === "completed" ? "#15803D" : emCurso ? "#1D4ED8" : "#92400E" }),
+                  phCruzaMeiaNoite(j) ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10.5, fontWeight: 800, color: "#5B3FA8", background: "#EFE9FB", borderRadius: 6, padding: "3px 9px", whiteSpace: "nowrap" } }, "passa das 24h") : null,
+                  j.date < dataView ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10.5, fontWeight: 800, color: "#5B3FA8", background: "#EFE9FB", borderRadius: 6, padding: "3px 9px", whiteSpace: "nowrap" } }, "de ontem") : null
+                )
               ),
+              j.date < dataView ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11.5, color: "#7C5CD6", fontWeight: 700, marginBottom: 6 } }, "Come\xE7ou a ", new Date(j.date + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long" })) : null,
               j.addr && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", marginBottom: 6 } }, "\uD83D\uDCCD ", j.addr),
               colegas.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, alignItems: "center", marginBottom: 6 } },
                 /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#94A3B8" } }, "Com:"),
@@ -9106,7 +9179,38 @@ function QuadroOperacional() {
                 /* @__PURE__ */ React.createElement("div", { style: { background: "#DCFCE7", borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700, color: "#15803D" } }, "\u23F1 ", j.check_in),
                 j.check_in_emp && (function() { var q = emps.find(function(e) { return e.id === j.check_in_emp; }); return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10.5, color: "#64748B", fontWeight: 600 } }, "\uD83D\uDCF1 picou: ", q ? q.name : j.check_in_emp); })(),
                 j.check_out && /* @__PURE__ */ React.createElement("div", { style: { background: "#FEE2E2", borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700, color: "#DC2626" } }, "\u23F9 ", j.check_out)
-              )
+              ),
+              (function() {
+                var pr = progressoDoJob(j, lastUpdate.getTime());
+                if (pr.semPlano) {
+                  return /* @__PURE__ */ React.createElement("div", { style: { background: "#F7FAFF", border: "1px solid #E2EBF4", borderRadius: 9, padding: "10px 12px", marginTop: 9 } },
+                    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
+                      /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12.5, fontWeight: 800, color: "#1A3A5C" } }, "Sem plano de higieniza\xE7\xE3o"),
+                      /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#64748B" } }, "\u2014")
+                    ),
+                    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, "Este cliente ainda n\xE3o tem zonas definidas.")
+                  );
+                }
+                var completo = pr.feitas === pr.total;
+                return /* @__PURE__ */ React.createElement("div", { style: { background: "#F7FAFF", border: "1px solid #E2EBF4", borderRadius: 9, padding: "10px 12px", marginTop: 9 } },
+                  /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 7 } },
+                    /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12.5, fontWeight: 800, color: "#1A3A5C" } }, pr.feitas, " de ", pr.total, pr.total === 1 ? " zona" : " zonas"),
+                    /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#64748B" } }, pr.pct, "%")
+                  ),
+                  /* @__PURE__ */ React.createElement("div", { style: { height: 6, background: "#E6EDF5", borderRadius: 3, overflow: "hidden" } },
+                    /* @__PURE__ */ React.createElement("div", { style: { height: "100%", width: pr.pct + "%", background: completo ? "#16A34A" : "#2E6DA4", borderRadius: 3 } })
+                  ),
+                  pr.agora ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11.5, color: "#2E6DA4", marginTop: 7, fontWeight: 700 } },
+                    "Agora na ", /* @__PURE__ */ React.createElement("b", { style: { color: "#1A3A5C" } }, pr.agora.zona),
+                    pr.agora.minutos != null ? " \u2014 h\xE1 " + pr.agora.minutos + " min" : "",
+                    pr.agora.previsto ? ", previstos " + pr.agora.previsto : ""
+                  ) : null,
+                  pr.recados.map(function(a, i2) {
+                    return /* @__PURE__ */ React.createElement("div", { key: i2, style: { fontSize: 11, color: "#8A6A2F", background: "#FFFBEB", border: "1px solid #F0DCB0", borderRadius: 7, padding: "6px 9px", marginTop: 7 } },
+                      "\u26A0 Recado na ", a.zona, ": ", PH_MOTIVO_LBL[a.motivo] || a.motivo, a.nota ? " \u2014 " + a.nota : "");
+                  })
+                );
+              })()
             )
           );
         })
@@ -16033,11 +16137,10 @@ function Employee(props) {
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: k.c } }, k.v)
         );
       })),
-      ["Seg", "Ter", "Qua", "Qui", "Sex", "S\xE1b"].map(function(dia, idx) {
-        var diasNomes = ["monday","tuesday","wednesday","thursday","friday","saturday"];
+      ["Seg", "Ter", "Qua", "Qui", "Sex", "S\xE1b", "Dom"].map(function(dia, idx) {
         var jobsDia = myWeek.filter(function(j) {
           var d = new Date(j.date + "T12:00:00");
-          return d.getDay() === (idx === 5 ? 6 : idx + 1);
+          return d.getDay() === (idx === 6 ? 0 : idx + 1);
         });
         if (jobsDia.length === 0) return null;
         var horasDia = jobsDia.reduce(function(s, j) { return s + (parseInt((j.t2||"0:0").split(":")[0])*60+parseInt((j.t2||"0:0").split(":")[1]) - parseInt((j.t1||"0:0").split(":")[0])*60-parseInt((j.t1||"0:0").split(":")[1])) / 60; }, 0);
