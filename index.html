@@ -10337,6 +10337,23 @@ function CopiaSeguranca(props) {
   // A lista de tabelas vem da base de dados, para uma tabela criada no futuro entrar
   // sozinha na copia. Tres caminhos, do mais fiavel ao ultimo recurso; se cair no ultimo,
   // diz-se porque (o motivo aparece no aviso amarelo).
+  var PH_CHAVE_LISTA_BOA = "sc_copia_lista_boa";
+  function phGuardarListaBoa(nomes) {
+    try {
+      if (!nomes || nomes.length < 10) return;
+      window.localStorage.setItem(PH_CHAVE_LISTA_BOA, JSON.stringify({ nomes: nomes, em: new Date().toISOString() }));
+    } catch (e) { /* sem localStorage a copia faz-se na mesma */ }
+  }
+  function phLerListaBoa() {
+    try {
+      var cru = window.localStorage.getItem(PH_CHAVE_LISTA_BOA);
+      if (!cru) return null;
+      var o = JSON.parse(cru);
+      if (!o || !Array.isArray(o.nomes) || o.nomes.length < 10) return null;
+      return o;
+    } catch (e) { return null; }
+  }
+
   async function listarTabelas() {
     var porques = [];
     try {
@@ -10344,7 +10361,7 @@ function CopiaSeguranca(props) {
       if (rr.ok) {
         var d = await rr.json();
         var ns = (Array.isArray(d) ? d : []).map(function(x) { return typeof x === "string" ? x : (x && (x.nome || x.relname)); }).filter(Boolean);
-        if (ns.length >= 10) return { nomes: ns.sort(), fonte: "base de dados", motivo: "" };
+        if (ns.length >= 10) { var ord = ns.sort(); phGuardarListaBoa(ord); return { nomes: ord, fonte: "base de dados", motivo: "" }; }
         porques.push("a fun\xE7\xE3o listar_tabelas devolveu " + ns.length + " nomes");
       } else { porques.push("a fun\xE7\xE3o listar_tabelas respondeu " + rr.status); }
     } catch (e) { porques.push("a fun\xE7\xE3o listar_tabelas falhou (" + (e && e.message) + ")"); }
@@ -10356,10 +10373,12 @@ function CopiaSeguranca(props) {
         if (spec && spec.definitions) nomes = Object.keys(spec.definitions);
         else if (spec && spec.paths) nomes = Object.keys(spec.paths).filter(function(x) { return x.indexOf("/") === 0 && x.indexOf("/rpc/") !== 0 && x.length > 1; }).map(function(x) { return x.slice(1); });
         nomes = nomes.filter(function(n) { return n && n.indexOf("(") < 0 && n.indexOf("/") < 0; });
-        if (nomes.length >= 10) return { nomes: nomes.sort(), fonte: "base de dados", motivo: "" };
+        if (nomes.length >= 10) { var ord2 = nomes.sort(); phGuardarListaBoa(ord2); return { nomes: ord2, fonte: "base de dados", motivo: "" }; }
         porques.push("a lista do servidor trouxe " + nomes.length + " nomes");
       } else { porques.push("a lista do servidor respondeu " + r.status); }
     } catch (e) { porques.push("a lista do servidor falhou (" + (e && e.message) + ")"); }
+    var boa = phLerListaBoa();
+    if (boa) return { nomes: boa.nomes, fonte: "ultima lista boa", em: boa.em, motivo: porques.join("; ") };
     return { nomes: COPIA_LISTA_FIXA, fonte: "lista fixa", motivo: porques.join("; ") };
   }
   async function contar(t) {
@@ -10513,7 +10532,8 @@ function CopiaSeguranca(props) {
       ordenadas.length > 8 ? React.createElement("button", { onClick: function() { setVerTudo(!verTudo); }, style: Object.assign({}, btnX, { marginTop: 8, fontSize: 13 }) }, verTudo ? "Mostrar s\xF3 as primeiras" : "Ver as " + ordenadas.length + " tabelas") : null,
       React.createElement("div", { style: { fontSize: 12, color: "#64748B", background: "#F8FAFC", borderRadius: 8, padding: "11px 13px", marginTop: 14, lineHeight: 1.5 } },
         React.createElement("b", null, "As fotos e os documentos n\xE3o v\xE3o neste ficheiro."), " S\xE3o imagens guardadas fora da base de dados; o ficheiro leva os endere\xE7os delas, mas n\xE3o as imagens. Copiar as fotos \xE9 outro trabalho, e est\xE1 em lista.",
-        res.fonte === "lista fixa" ? React.createElement("div", { style: { marginTop: 8, color: "#8A6410", fontWeight: 700 } }, "Aten\xE7\xE3o: a lista de tabelas n\xE3o veio da base de dados, veio da lista gravada na app (" + COPIA_LISTA_FIXA.length + " tabelas). Se houver tabelas criadas depois, podem n\xE3o estar nesta c\xF3pia." + (res.motivo ? " Porqu\xEA: " + res.motivo + "." : "")) : null)
+        res.fonte === "ultima lista boa" ? React.createElement("div", { style: { marginTop: 8, color: "#8A6410", fontWeight: 700 } }, "Aten\xE7\xE3o: a base de dados n\xE3o respondeu \xE0 lista de tabelas. Usei a \xFAltima lista boa, de " + (res.em ? new Date(res.em).toLocaleString("pt-PT", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "data desconhecida") + " (" + res.nomes.length + " tabelas). Uma tabela criada depois dessa data pode n\xE3o estar nesta c\xF3pia." + (res.motivo ? " Porqu\xEA: " + res.motivo + "." : "")) : null,
+        res.fonte === "lista fixa" ? React.createElement("div", { style: { marginTop: 8, color: "#B42318", fontWeight: 800 } }, "Aviso s\xE9rio: a base de dados n\xE3o respondeu e este dispositivo nunca fez uma c\xF3pia completa, por isso usei a lista gravada no c\xF3digo (" + COPIA_LISTA_FIXA.length + " tabelas). Esta lista \xE9 antiga e pode estar incompleta \u2014 trata esta c\xF3pia como parcial e repete-a quando a base de dados voltar." + (res.motivo ? " Porqu\xEA: " + res.motivo + "." : "")) : null)
     ) : null
   );
 }
