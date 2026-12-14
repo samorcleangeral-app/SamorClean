@@ -217,12 +217,22 @@ try {
   window.addEventListener("focus", __scVigiarSessao);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) __scVigiarSessao(); });
 } catch (e) {}
+var SC_PORTAL_TOKEN = null;
+try { SC_PORTAL_TOKEN = window.sessionStorage.getItem("sc_portal_token") || null; } catch (e) {}
+function scGuardarCracha(t) {
+  SC_PORTAL_TOKEN = t || null;
+  try {
+    if (t) window.sessionStorage.setItem("sc_portal_token", t);
+    else window.sessionStorage.removeItem("sc_portal_token");
+  } catch (e) {}
+}
 function dbHeaders(extra) {
   const h = {
     "apikey": SUPABASE_KEY,
     "Authorization": "Bearer " + (SC_AUTH_TOKEN || SUPABASE_KEY),
     "Content-Type": "application/json"
   };
+  if (SC_PORTAL_TOKEN) h["x-portal-token"] = SC_PORTAL_TOKEN;
   if (extra) {
     for (const k in extra) {
       h[k] = extra[k];
@@ -5972,6 +5982,7 @@ function Routes() {
 // de prova numa auditoria. Nao e o plano: o plano diz o que se prometeu, isto diz
 // o que se entregou, com quem e a que horas. (10/Dez/2026)
 async function phDossieMes(cliente, mes, emps) {
+  await phCarregarCatalogo();   // sem isto o dossie sai com tudo "por classificar"
   function esc(x) {
     return String(x == null ? "" : x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
@@ -6137,9 +6148,10 @@ async function phDossieMes(cliente, mes, emps) {
   var prods = {};
   itens.forEach(function(i) { var p = String(i.produto || "").trim(); if (p) prods[p] = true; });
   var temCloro = Object.keys(prods).some(function(p) { var n = phNatureza(p); return n && n.nat === "Clorado"; });
+  var semFicha = Object.keys(prods).filter(function(p) { return !phNatureza(p); });
   var prodRows = Object.keys(prods).sort().map(function(p) {
-    var n = phNatureza(p) || { nat: "—", comp: "—" };
-    var cls = n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : ""));
+    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de seguran\xE7a" };
+    var cls = n.nat === "POR CLASSIFICAR" ? "pc" : (n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : "")));
     return "<tr><td class='dia'>" + esc(p) + "</td><td><span class='nat " + cls + "'>" + esc(n.nat)
       + "</span></td><td class='zs'>" + esc(n.comp) + "</td></tr>";
   }).join("");
@@ -6197,7 +6209,7 @@ async function phDossieMes(cliente, mes, emps) {
     + ".zs{color:#5D7086;font-size:8.8px}"
     + ".oc{color:#8A5A14;font-size:8.4px;margin-top:3px;font-style:italic}"
     + ".pil{font-size:8.2px;font-weight:800;color:#2E6DA4;background:#EAF2FB;border-radius:4px;padding:2px 6px;white-space:nowrap}"
-    + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}"
+    + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}.nat.pc{background:#FDE7E7;color:#B42318}.av.avp{background:#FDE7E7;border-color:#F1BDBD;color:#8A2320;margin-top:8px}"
     + ".nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}"
     + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:20px;break-inside:avoid;page-break-inside:avoid}"
     + ".sl{border-top:1px solid #9FADBC;padding-top:6px;font-size:9.2px;color:#5D7086;line-height:1.6}"
@@ -6256,7 +6268,8 @@ async function phDossieMes(cliente, mes, emps) {
     + "<table><tr><th style='width:150px'>ZONA</th><th class='c' style='width:52px'>ACÇÕES</th><th style='width:120px'>PAVIMENTO</th><th class='c' style='width:44px'>MIN.</th><th>NOTA DE MÉTODO</th></tr>"
     + zonaRows + "</table>"
     + (prodRows ? "<h2>PRODUTOS UTILIZADOS NESTE ESPAÇO</h2><table><tr><th style='width:150px'>PRODUTO</th><th style='width:130px'>NATUREZA</th><th>COMPOSIÇÃO</th></tr>" + prodRows + "</table>" : "")
-    + (temCloro ? '<div class="av avq"><b>Regra de segurança química observada em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita. As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido.</div>' : "")
+    + (temCloro ? '<div class="av avq"><b>Regra de segurança química observada em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? ' As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido.' : '') + '</div>' : "")
+    + (semFicha.length ? '<div class="av avp"><b>Por classificar:</b> ' + esc(semFicha.sort().join(", ")) + '.</div>' : "")
     + '<div class="nt">Este documento é emitido a partir dos registos recolhidos no local pela equipa da SamorClean, no momento da execução. Reproduz a totalidade do período indicado e não é editável após emissão. Para qualquer esclarecimento sobre o seu conteúdo, a SamorClean disponibiliza-se para o prestar directamente à entidade auditora.</div>'
     + assina + rodape(3, 3) + "</div>"
 
@@ -6758,25 +6771,38 @@ function phHoje() {
 // A natureza de cada produto, tirada das fichas tecnicas da Higienete (10/Dez/2026).
 // Vive aqui porque e daqui que sai a regra de seguranca: a incompatibilidade escreve-se
 // uma vez por natureza, nao produto a produto.
-var PH_PRODUTO_NATUREZA = {
-  "SDF": { nat: "Clorado", comp: "Hipoclorito de sódio, 7,8% de cloro activo" },
-  "MustyFoam": { nat: "Clorado", comp: "Libertadores de cloro e álcalis inorgânicos" },
-  "Free Foam": { nat: "Ácido orgânico", comp: "Ácidos orgânicos e tensioactivos" },
-  "Adigen L": { nat: "Ácido inorgânico", comp: "Ácidos inorgânicos" },
-  "Removex": { nat: "Ácido inorgânico", comp: "Ácidos inorgânicos e anticorrosivos" },
-  "VITRO POWER": { nat: "Alcalino amoniacal", comp: "pH 9,5 ± 1" },
-  "Red Sense": { nat: "Neutro", comp: "Tensioactivos, perfumes e solventes" },
-  "MultiUsos": { nat: "Neutro", comp: "Tensioactivos e solventes, sem ácido nem cloro" },
-  "MobelFast": { nat: "Emulsão", comp: "Tensioactivos com reparador de madeira" },
-  "Creme de Limpeza": { nat: "Creme abrasivo", comp: "pH 8–10, com abrasivo" },
-  "Drops": { nat: "Ambientador", comp: "Tensioactivos, solventes e perfumes" }
-};
+// ─── O CATÁLOGO DE PRODUTOS ───────────────────────────────────────────────
+// A natureza de cada produto vem da tabela stock_produtos — a mesma que a
+// gerência usa para comprar. Era uma lista escrita à mão aqui no código, e
+// isso deu nomes que não existiam e um pH sem fonte. (14/Dez/2026)
+var PH_CATALOGO = {};
+function phChaveProduto(x) {
+  return String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function phCarregarCatalogo() {
+  return db.list("stock_produtos", "?select=nome,natureza,ph,composicao,perigos,fds_em_falta")
+    .then(function(rows) {
+      var c = {};
+      (rows || []).forEach(function(r) {
+        if (!r.nome) return;
+        c[phChaveProduto(r.nome)] = {
+          nome: r.nome, nat: r.natureza || "", ph: r.ph || "",
+          comp: r.composicao || "", perigos: r.perigos || "",
+          falta: r.fds_em_falta === true
+        };
+      });
+      PH_CATALOGO = c;
+      return c;
+    })
+    .catch(function() { return PH_CATALOGO; });
+}
+// Devolve null quando o produto nao esta no catalogo ou nao tem natureza.
+// Quem chama tem de dizer isso ao utilizador, nao fingir que esta tudo bem.
 function phNatureza(p) {
-  var k = String(p || "").trim();
-  if (PH_PRODUTO_NATUREZA[k]) return PH_PRODUTO_NATUREZA[k];
-  var low = k.toLowerCase();
-  for (var n in PH_PRODUTO_NATUREZA) { if (n.toLowerCase() === low) return PH_PRODUTO_NATUREZA[n]; }
-  return null;
+  var r = PH_CATALOGO[phChaveProduto(p)];
+  if (!r || !r.nat || r.nat === "POR CLASSIFICAR") return null;
+  return r;
 }
 var PH_ORDEM_FREQ = ["visita", "3x_semana", "2x_semana", "semanal", "quinzenal", "mensal", "trimestral", "semestral", "anual"];
 
@@ -6797,6 +6823,7 @@ function phImprimirPlano(cliente, zonas, itens) {
     prods[p][i.zona] = true;
   });
   var temCloro = Object.keys(prods).some(function(p) { var n = phNatureza(p); return n && n.nat === "Clorado"; });
+  var semFicha = Object.keys(prods).filter(function(p) { return !phNatureza(p); });
 
   var zonasHtml = zonas.map(function(z) {
     var its = (porZona[z.zona] || []).slice().sort(function(a, b) {
@@ -6825,8 +6852,8 @@ function phImprimirPlano(cliente, zonas, itens) {
   }).join("");
 
   var prodRows = Object.keys(prods).sort().map(function(p) {
-    var n = phNatureza(p) || { nat: "—", comp: "—" };
-    var cls = n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : ""));
+    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de seguran\xE7a" };
+    var cls = n.nat === "POR CLASSIFICAR" ? "pc" : (n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : "")));
     var onde = Object.keys(prods[p]).sort().join(", ");
     return '<tr><td class="dia">' + esc(p) + '</td><td><span class="nat ' + cls + '">' + esc(n.nat)
       + '</span></td><td class="zs">' + esc(n.comp) + '</td><td class="zs">' + esc(onde) + "</td></tr>";
@@ -6872,7 +6899,7 @@ function phImprimirPlano(cliente, zonas, itens) {
     + ".tp td{padding:5px 6px;border-bottom:1px solid #EDF2F7;vertical-align:middle}"
     + ".dia{font-weight:800;color:#143055;white-space:nowrap}"
     + ".zs{color:#5D7086;font-size:8.8px}"
-    + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}"
+    + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}.nat.pc{background:#FDE7E7;color:#B42318}.av.avp{background:#FDE7E7;border-color:#F1BDBD;color:#8A2320;margin-top:8px}"
     + ".nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}"
     + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:16px}"
     + ".fim{break-inside:avoid;page-break-inside:avoid}"
@@ -6889,7 +6916,8 @@ function phImprimirPlano(cliente, zonas, itens) {
     + '<div class="k"><div class="n">' + itens.length + '</div><div class="l">acções definidas</div></div>'
     + '<div class="k"><div class="n">' + totalMin + ' min</div><div class="l">previstos por visita completa</div></div>'
     + "</div>"
-    + (temCloro ? '<div class="av"><b>Regra de segurança química, em todas as zonas e em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita. As fichas de dados de segurança de todos os produtos abaixo estão disponíveis a pedido.</div>' : "")
+    + (temCloro ? '<div class="av"><b>Regra de segurança química, em todas as zonas e em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? ' As fichas de dados de segurança de todos os produtos abaixo estão disponíveis a pedido.' : '') + '</div>' : "")
+    + (semFicha.length ? '<div class="av avp"><b>Por classificar neste plano:</b> ' + esc(semFicha.sort().join(", ")) + '. Este plano não pode prometer ficha de dados de segurança enquanto estes produtos não estiverem classificados.</div>' : "")
     + "<h2>O QUE SE FAZ, ZONA A ZONA</h2>" + zonasHtml
     + '<div class="fim">'
     + (prodRows ? '<h2>PRODUTOS UTILIZADOS NESTE ESPAÇO</h2><table class="tp"><tr><th style="width:17%">PRODUTO</th><th style="width:19%">NATUREZA</th><th style="width:30%">COMPOSIÇÃO</th><th>ONDE ENTRA</th></tr>' + prodRows + "</table>" : "")
@@ -7070,7 +7098,7 @@ function PlanoHigienizacao(props) {
           React.createElement("div", { style: { fontSize: 11, color: "#94A3B8" } }, k[1]));
       })),
     zonas.length ? React.createElement("button", {
-      onClick: function() { phImprimirPlano(clienteFicha, zonas, itens); },
+      onClick: function() { phCarregarCatalogo().then(function() { phImprimirPlano(clienteFicha, zonas, itens); }); },
       style: { marginTop: 10, background: "#fff", color: "#2E6DA4", border: "1.5px solid #CFE0F0", borderRadius: 10, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer" }
     }, "Imprimir plano") : null);
 
@@ -17494,6 +17522,7 @@ function ClientPortal(props) {
   const [currentEmp, setCurrentEmp] = useState(null);
   const [pin, setPin] = useState("");
   const [pinErr, setPinErr] = useState(false);
+  const [pinBloqueado, setPinBloqueado] = useState(0);
   const [pinMode, setPinMode] = useState("client");
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState("home");
@@ -17656,13 +17685,26 @@ function ClientPortal(props) {
             match = (lrows && lrows.length) ? lrows[0] : null;
           } catch (e) { match = null; }
           if (match) {
+            scGuardarCracha(match.token || null);
             setCurrentContact(match);
             registarPortal("portal_login", null, match.name);
             setPhase("client-portal");
             setPinErr(false);
+            setPinBloqueado(0);
             setPin("");
             loadPortalData();
           } else {
+            // Porta trancada e PIN errado davam a mesma mensagem, e o cliente
+            // que se enganasse cinco vezes achava que a app estava avariada.
+            var min = 0;
+            try {
+              var br = await fetch(SUPABASE_URL + "/rest/v1/rpc/portal_bloqueado", {
+                method: "POST", headers: dbHeaders(),
+                body: JSON.stringify({ p_client_id: String(clientId) })
+              });
+              if (br.ok) min = parseInt(await br.json(), 10) || 0;
+            } catch (e) { min = 0; }
+            setPinBloqueado(min);
             setPinErr(true);
             setPin("");
           }
@@ -17995,7 +18037,10 @@ function ClientPortal(props) {
     const isTeam = pinMode === "team";
     return /* @__PURE__ */ React.createElement("div", { style: { minHeight: "100vh", background: "#1A3A5C", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 14, marginBottom: 16, boxShadow: "0 4px 20px rgba(0,0,0,0.3)" } }, /* @__PURE__ */ React.createElement("img", { src: logoUrl, style: { width: 76, height: 76, display: "block" } })), client && /* @__PURE__ */ React.createElement("div", { style: { color: "#fff", fontWeight: 800, fontSize: 18, marginBottom: 4, textAlign: "center" } }, client.name), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.5)", fontSize: 13, marginBottom: 4, textAlign: "center" } }, isTeam ? "PIN de colaborador" : "PIN de acesso ao portal"), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.3)", fontSize: 11, marginBottom: 24, textAlign: "center" } }, isTeam ? "Introduz o teu PIN pessoal" : "Introduz o teu PIN de cliente"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "center", gap: 16, marginBottom: 24 } }, [0, 1, 2, 3, 4, 5].map(function(i) {
       return /* @__PURE__ */ React.createElement("div", { key: i, style: { width: 14, height: 14, borderRadius: "50%", background: i < pin.length ? "#38B6D8" : "rgba(255,255,255,0.2)" } });
-    })), pinErr ? /* @__PURE__ */ React.createElement("div", { style: { color: "#FCA5A5", fontSize: 13, marginBottom: 16, fontWeight: 600 } }, "PIN incorreto. Tenta novamente.") : null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, width: "100%", margin: "0 auto 20px" } }, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "DEL"].map(function(d, i) {
+    })), pinErr ? /* @__PURE__ */ React.createElement("div", { style: { color: "#FCA5A5", fontSize: 13, marginBottom: 16, fontWeight: 600 } },
+      pinBloqueado > 0
+        ? "Demasiadas tentativas. Tenta daqui a " + pinBloqueado + (pinBloqueado === 1 ? " minuto." : " minutos.")
+        : "PIN incorreto. Tenta novamente.") : null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, width: "100%", margin: "0 auto 20px" } }, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "DEL"].map(function(d, i) {
       return /* @__PURE__ */ React.createElement("button", { key: i, onClick: function() {
         if (d === "DEL") {
           setPin(pin.slice(0, -1));
