@@ -219,6 +219,15 @@ try {
 } catch (e) {}
 var SC_PORTAL_TOKEN = null;
 try { SC_PORTAL_TOKEN = window.sessionStorage.getItem("sc_portal_token") || null; } catch (e) {}
+var SC_COLAB_TOKEN = null;
+try { SC_COLAB_TOKEN = window.sessionStorage.getItem("sc_colab_token") || null; } catch (e) {}
+function scGuardarCrachaColab(t) {
+  SC_COLAB_TOKEN = t || null;
+  try {
+    if (t) window.sessionStorage.setItem("sc_colab_token", t);
+    else window.sessionStorage.removeItem("sc_colab_token");
+  } catch (e) {}
+}
 function scGuardarCracha(t) {
   SC_PORTAL_TOKEN = t || null;
   try {
@@ -233,6 +242,7 @@ function dbHeaders(extra) {
     "Content-Type": "application/json"
   };
   if (SC_PORTAL_TOKEN) h["x-portal-token"] = SC_PORTAL_TOKEN;
+  if (SC_COLAB_TOKEN) h["x-colab-token"] = SC_COLAB_TOKEN;
   if (extra) {
     for (const k in extra) {
       h[k] = extra[k];
@@ -15634,6 +15644,7 @@ function Employee(props) {
         });
         const rows = res.ok ? await res.json() : [];
         if (rows && rows.length > 0) {
+          scGuardarCrachaColab(rows[0].token || null);
           setEmp(Object.assign({}, sEmp, rows[0]));
           setPinErr(false);
           if (clientContext) {
@@ -15803,6 +15814,7 @@ function Employee(props) {
       });
       const rows = res.ok ? await res.json() : [];
       ok = !!(rows && rows.length > 0);
+      if (ok) scGuardarCrachaColab(rows[0].token || null);
     } catch (e) { ok = false; }
     setADesbloquear(false);
     if (ok) {
@@ -17716,6 +17728,7 @@ function ClientPortal(props) {
           });
           const rows = res.ok ? await res.json() : [];
           if (rows && rows.length > 0) {
+            scGuardarCrachaColab(rows[0].token || null);
             setCurrentEmp(rows[0]);
             setPhase("team-confirm");
             setPinErr(false);
@@ -18500,6 +18513,7 @@ function PortalArmazem() {
     });
     const rows = res.ok ? await res.json() : [];
     if (rows && rows.length > 0) {
+      scGuardarCrachaColab(rows[0].token || null);
       setPinErr(false);
       const ultimaRes = await fetch(SUPABASE_URL + "/rest/v1/picagens_armazem?select=tipo&funcionario_id=eq." + encodeURIComponent(sel.id) + "&order=created_at.desc&limit=1", { headers: dbHeaders() });
       const ultimaRows = ultimaRes.ok ? await ultimaRes.json() : [];
