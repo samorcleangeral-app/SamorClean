@@ -17860,15 +17860,14 @@ function ClientPortal(props) {
       });
       await Promise.all(promises);
       await db.update("servicos", job.id, { rated: true });
+      // A media passou para o servidor. O cliente deixa de mandar um numero para
+      // a ficha do funcionario e passa a pedir uma conta: a funcao le a avaliacoes,
+      // que ele nao controla, e grava o resultado. Mesma formula, mesmo numero —
+      // soma de stars com os nulos a zero, a dividir pelo total de linhas. De
+      // caminho poupa metade das chamadas: era buscar e gravar, agora e so uma.
+      // (18/Dez/2026)
       for (let i = 0; i < (job.team || []).length; i++) {
-        const eid = job.team[i];
-        const allAvs = await portalRpc("portal_stars", { p_funcionario_id: String(eid) });
-        if (allAvs && allAvs.length > 0) {
-          const avg = allAvs.reduce(function(s, a) {
-            return s + (a.stars || 0);
-          }, 0) / allAvs.length;
-          await db.update("funcionarios", eid, { rating: Math.round(avg * 10) / 10 });
-        }
+        await portalRpc("portal_atualizar_rating", { p_funcionario_id: String(job.team[i]) });
       }
       (function() {
         var vals = (job.team || []).map(function(eid) { return ratings[eid]; }).filter(function(v) { return v > 0; });
