@@ -10380,6 +10380,17 @@ function LALFGestao(props) {
     React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", marginTop: 12, lineHeight: 1.6, maxWidth: 760 } }, "As colaboradoras vêem estas secções no separador LALF do portal delas, por esta ordem, e sem botões de edição. Desactivar tira de circulação sem apagar o texto. As zonas são o que liga cada secção ao checklist.")
   );
 }
+// Tabelas que NAO entram na copia de seguranca, de proposito. Nao e falha:
+// o que la esta nao vale nada passados minutos, e os cracha sao chaves da app
+// — descarrega-los seria por chaves a funcionar dentro de um ficheiro no
+// computador. Dizer "copia incompleta" por causa delas ensina o gestor a
+// desconfiar de um ficheiro que esta bom. (18/Dez/2026)
+var PH_COPIA_NAO_SE_COPIA = {
+  colaborador_sessoes:    "crachás activos das colaboradoras — um crachá é uma chave da app",
+  portal_sessoes:         "crachás activos do portal do cliente",
+  colaborador_tentativas: "contador de PINs errados, janela de 15 minutos",
+  portal_tentativas:      "contador de PINs errados do portal do cliente"
+};
 function CopiaSeguranca(props) {
   var nomeGestor = (props.gestor && (props.gestor.nome || props.gestor.email)) || "gest\xE3o";
   const [estado, setEstado] = useState("pronto");
@@ -10488,6 +10499,10 @@ function CopiaSeguranca(props) {
     for (var i = 0; i < nomes.length; i++) {
       var t = nomes[i];
       setProg({ feitas: i, total: nomes.length, atual: t });
+      if (PH_COPIA_NAO_SE_COPIA[t]) {
+        det.push({ t: t, esperado: null, obtido: null, estado: "não se copia", porque: PH_COPIA_NAO_SE_COPIA[t] });
+        continue;
+      }
       var esperado = await contar(t);
       if (esperado === -2) { det.push({ t: t, esperado: null, obtido: null, estado: "sem acesso" }); continue; }
       var rows = await puxar(t, esperado < 0 ? Infinity : esperado);
@@ -10497,7 +10512,7 @@ function CopiaSeguranca(props) {
       var est = esperado < 0 ? "sem contagem" : (rows.length === esperado ? "conferido" : (rows.length < esperado ? "incompleta" : "duvidosa"));
       det.push({ t: t, esperado: esperado < 0 ? null : esperado, obtido: rows.length, estado: est });
     }
-    var falhas = det.filter(function(l) { return l.estado !== "conferido"; });
+    var falhas = det.filter(function(l) { return l.estado !== "conferido" && l.estado !== "não se copia"; });
     var q = new Date();
     function dd(n) { return String(n).padStart(2, "0"); }
     var nome = "samorclean-copia-" + q.getFullYear() + "-" + dd(q.getMonth() + 1) + "-" + dd(q.getDate()) + "-" + dd(q.getHours()) + dd(q.getMinutes()) + ".json";
@@ -10506,6 +10521,8 @@ function CopiaSeguranca(props) {
       fonte_da_lista: info.fonte, motivo_da_lista: info.motivo || "", completo: falhas.length === 0,
       tabelas: nomes.length, linhas_guardadas: totLinhas,
       nota_fotos: "As imagens guardadas fora da base de dados (fotos, documentos) NAO estao neste ficheiro; so os enderecos delas.",
+      nao_se_copiam: PH_COPIA_NAO_SE_COPIA,
+      nota_nao_se_copiam: "Estas tabelas ficam de fora de proposito: so guardam crachas de sessao e contadores de tentativas, que expiram sozinhos. Nao sao perda de dados.",
       resumo: det, dados: dados
     };
     if (falhas.length > 0) pacote.aviso = "COPIA INCOMPLETA: " + falhas.length + " tabela(s) nao ficaram conferidas. Ver resumo.";
@@ -10518,7 +10535,7 @@ function CopiaSeguranca(props) {
       a.href = url; a.download = nome; a.click();
       setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
     } catch (e) { window.alert("N\xE3o foi poss\xEDvel descarregar o ficheiro: " + e.message); }
-    var r2 = { tabelas: nomes.length, linhas: totLinhas, completo: falhas.length === 0, falhas: falhas.length, mb: mb, ficheiro: nome, quando: q.toISOString(), fonte: info.fonte, motivo: info.motivo || "" };
+    var r2 = { tabelas: nomes.length, conferidas: det.filter(function(l) { return l.estado === "conferido"; }).length, excluidas: det.filter(function(l) { return l.estado === "não se copia"; }).length, linhas: totLinhas, completo: falhas.length === 0, falhas: falhas.length, mb: mb, ficheiro: nome, quando: q.toISOString(), fonte: info.fonte, motivo: info.motivo || "" };
     setRes(r2); setLinhas(det); setEstado("feito"); setUltima(r2);
     try { window.localStorage.setItem("sc_ultima_copia", JSON.stringify(r2)); } catch (e) {}
   }
@@ -10526,16 +10543,22 @@ function CopiaSeguranca(props) {
   try { if (typeof globalThis !== "undefined" && globalThis.__SC_TESTE) globalThis.__correr = correr; } catch (e) {}
   var th = { textAlign: "left", padding: "8px 10px", fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", borderBottom: "2px solid #E2EBF4" };
   var td = { padding: "9px 10px", fontSize: 13, borderBottom: "1px solid #F1F5F9", color: "#1A3A5C" };
-  function tag(e) {
-    var c = e === "conferido" ? ["#E5F4E4", "#1E6B2A"] : e === "sem contagem" ? ["#F9EEDA", "#8A6410"] : ["#FBEBEB", "#9C2A2A"];
-    return React.createElement("span", { style: { fontSize: 11, fontWeight: 800, padding: "3px 9px", borderRadius: 999, background: c[0], color: c[1] } }, e);
+  function tag(e, porque) {
+    var c = e === "conferido" ? ["#E5F4E4", "#1E6B2A"]
+          : e === "não se copia" ? ["#EEF2F7", "#50607A"]
+          : e === "sem contagem" ? ["#F9EEDA", "#8A6410"]
+          : ["#FBEBEB", "#9C2A2A"];
+    return React.createElement("div", null,
+      React.createElement("span", { style: { fontSize: 11, fontWeight: 800, padding: "3px 9px", borderRadius: 999, background: c[0], color: c[1], whiteSpace: "nowrap" } }, e),
+      porque ? React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 4, lineHeight: 1.4, maxWidth: 280 } }, porque) : null);
   }
   function fmt(n) { return n === null || n === undefined ? "—" : Number(n).toLocaleString("pt-PT"); }
   function quandoTxt(iso) {
     try { var d = new Date(iso); return d.toLocaleDateString("pt-PT", { day: "numeric", month: "long" }) + ", " + d.toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" }); } catch (e) { return "—"; }
   }
+  function phOrdemCopia(e) { return e === "conferido" ? 2 : (e === "não se copia" ? 1 : 0); }
   var ordenadas = linhas.slice().sort(function(a, b) {
-    var pa = a.estado === "conferido" ? 1 : 0, pb = b.estado === "conferido" ? 1 : 0;
+    var pa = phOrdemCopia(a.estado), pb = phOrdemCopia(b.estado);
     if (pa !== pb) return pa - pb;
     return (b.obtido || 0) - (a.obtido || 0);
   });
@@ -10566,7 +10589,7 @@ function CopiaSeguranca(props) {
     ),
     res ? React.createElement("div", { style: card },
       React.createElement("div", { style: { borderRadius: 10, padding: "14px 16px", fontSize: 14, fontWeight: 800, background: res.completo ? "#E5F4E4" : "#FBEBEB", border: "1px solid " + (res.completo ? "#BBE3B8" : "#F3C9C9"), color: res.completo ? "#1E6B2A" : "#9C2A2A" } },
-        res.completo ? "\u2713 C\xF3pia completa \u2014 " + res.tabelas + " tabelas conferidas, " + fmt(res.linhas) + " linhas" : "\u2715 C\xF3pia incompleta \u2014 " + res.falhas + " tabela(s) falharam. N\xE3o contes com este ficheiro."),
+        res.completo ? "\u2713 C\xF3pia completa \u2014 " + res.conferidas + " tabelas conferidas" + (res.excluidas ? " (mais " + res.excluidas + " que não se copiam, por desenho)" : "") + ", " + fmt(res.linhas) + " linhas" : "\u2715 C\xF3pia incompleta \u2014 " + res.falhas + " tabela(s) falharam. N\xE3o contes com este ficheiro."),
       React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginTop: 18, marginBottom: 14 } },
         [["Tabelas", res.tabelas], ["Linhas guardadas", fmt(res.linhas)], ["Tamanho", res.mb + " MB"]].map(function(k) {
           return React.createElement("div", { key: k[0], style: { background: "#F8FAFC", borderRadius: 10, padding: 14 } },
@@ -10580,11 +10603,11 @@ function CopiaSeguranca(props) {
           React.createElement("th", { style: Object.assign({}, th, { textAlign: "right" }) }, "Obtido"),
           React.createElement("th", { style: th }, "Estado"))),
         React.createElement("tbody", null, mostrar.map(function(l) {
-          return React.createElement("tr", { key: l.t, style: { background: l.estado === "conferido" ? "transparent" : "#FEF7F7" } },
-            React.createElement("td", { style: Object.assign({}, td, { fontWeight: l.estado === "conferido" ? 400 : 800 }) }, l.t),
+          return React.createElement("tr", { key: l.t, style: { background: (l.estado === "conferido" || l.estado === "não se copia") ? "transparent" : "#FEF7F7" } },
+            React.createElement("td", { style: Object.assign({}, td, { fontWeight: (l.estado === "conferido" || l.estado === "não se copia") ? 400 : 800 }) }, l.t),
             React.createElement("td", { style: Object.assign({}, td, { textAlign: "right" }) }, fmt(l.esperado)),
             React.createElement("td", { style: Object.assign({}, td, { textAlign: "right" }) }, fmt(l.obtido)),
-            React.createElement("td", { style: td }, tag(l.estado)));
+            React.createElement("td", { style: td }, tag(l.estado, l.porque)));
         }))
       )),
       ordenadas.length > 8 ? React.createElement("button", { onClick: function() { setVerTudo(!verTudo); }, style: Object.assign({}, btnX, { marginTop: 8, fontSize: 13 }) }, verTudo ? "Mostrar s\xF3 as primeiras" : "Ver as " + ordenadas.length + " tabelas") : null,
