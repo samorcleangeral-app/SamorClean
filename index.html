@@ -235,6 +235,26 @@ function scGuardarCracha(t) {
     else window.sessionStorage.removeItem("sc_portal_token");
   } catch (e) {}
 }
+// Numero do aparelho: nasce na primeira vez que a app abre neste telemovel e
+// fica la. Serve para o travao do login por PIN trancar o aparelho que esta a
+// errar, e nao a equipa toda. Em janela privada o localStorage falha e cai-se
+// em "sem-aparelho", que partilha o tecto com os outros — e o que se pode
+// fazer sem andar a perseguir ninguem. (18/Dez/2026)
+var SC_APARELHO = null;
+function scAparelho() {
+  if (SC_APARELHO) return SC_APARELHO;
+  var v = null;
+  try { v = window.localStorage.getItem("sc_aparelho") || null; } catch (e) { v = null; }
+  if (!v) {
+    try {
+      if (window.crypto && window.crypto.randomUUID) v = window.crypto.randomUUID().replace(/-/g, "");
+    } catch (e) {}
+    if (!v) v = String(Date.now()) + Math.random().toString(36).slice(2, 12);
+    try { window.localStorage.setItem("sc_aparelho", v); } catch (e) { v = "sem-aparelho"; }
+  }
+  SC_APARELHO = v;
+  return SC_APARELHO;
+}
 function dbHeaders(extra) {
   const h = {
     "apikey": SUPABASE_KEY,
@@ -17724,7 +17744,7 @@ function ClientPortal(props) {
           const res = await fetch(SUPABASE_URL + "/rest/v1/rpc/login_funcionario_por_pin", {
             method: "POST",
             headers: dbHeaders(),
-            body: JSON.stringify({ p_pin: n })
+            body: JSON.stringify({ p_pin: n, p_aparelho: scAparelho() })
           });
           const rows = res.ok ? await res.json() : [];
           if (rows && rows.length > 0) {
