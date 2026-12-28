@@ -10046,7 +10046,7 @@ async function encolherFoto(file) {
 // ===== Copia de seguranca da base de dados =====
 // Le TODAS as tabelas, confere o numero de linhas contra o que a base diz ter, e so
 // depois diz que esta feita. Uma copia que falhe em silencio e pior do que nenhuma.
-const COPIA_LISTA_FIXA = ["ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
+const COPIA_LISTA_FIXA = ["elemento","elemento_tarefa","levantamento","levantamento_elemento","levantamento_zona","tipo_zona","tipo_zona_elemento","ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
 var SC_LALF_CACHE = "SC_LALF_CACHE_V1";
 // Ultimo aviso de marcacao recusada. Serve para nao encher o ecra de avisos
 // quando se marca ou desmarca uma zona inteira e o servidor recusa todos.
@@ -10380,6 +10380,591 @@ function LALFGestao(props) {
     React.createElement("div", { style: { fontSize: 11.5, color: "#94A3B8", marginTop: 12, lineHeight: 1.6, maxWidth: 760 } }, "As colaboradoras vêem estas secções no separador LALF do portal delas, por esta ordem, e sem botões de edição. Desactivar tira de circulação sem apagar o texto. As zonas são o que liga cada secção ao checklist.")
   );
 }
+// ═══════════════ LEVANTAMENTOS (28/Dez/2026) ═══════════════
+// O levantamento conta o que ha em cada zona do cliente e da o tempo.
+// Tempos em minutos de UMA pessoa. m2 e m contam-se por 100; "zona" e fixo.
+// Tudo o que se escreve fica logo no aparelho e segue para a base de dados
+// quando ha rede. Nada se apaga: sai com ativo=false e a data.
+var LEV_DIAS = ["S", "T", "Q", "Q", "S", "S", "D"];
+var LEV_DIAS_N = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
+var LEV_PASSOS = [["aspirar", "Aspirar"], ["mopar", "Mopar"], ["lavar", "Lavar"]];
+var LEV_FREQ = [["visita", "Cada visita"], ["semanal", "Semanal"], ["quinzenal", "Quinzenal"], ["mensal", "Mensal"]];
+var LEV_COLS = {
+  tipo_zona: ["id", "nome", "ordem", "ativo"],
+  elemento: ["id", "nome", "unidade", "ordem", "ativo"],
+  tipo_zona_elemento: ["id", "tipo_zona_id", "elemento_id", "ordem", "ativo"],
+  elemento_tarefa: ["id", "elemento_id", "material", "profundidade", "passos", "produto", "dose", "pano", "tempo_contacto_min", "tempo_padrao_min", "tempo_passos", "nota", "ativo"],
+  levantamento: ["id", "client_id", "nome", "dias", "nota", "ativo", "atualizado_em"],
+  levantamento_zona: ["id", "levantamento_id", "tipo_zona_id", "nome", "dias", "ordem", "nota", "ativo", "ate"],
+  levantamento_elemento: ["id", "zona_id", "elemento_id", "material", "profundidade", "quantidade", "aproximada", "passos", "tempo_passos", "tempo_unidade", "tempo_total", "frequencia", "dias", "no_plano", "motivo_fora", "ordem", "nota", "ativo", "ate"]
+};
+var LEV_ORDEM = ["tipo_zona", "elemento", "tipo_zona_elemento", "elemento_tarefa", "levantamento", "levantamento_zona", "levantamento_elemento"];
+
+// ── contas (sem ecra, para se poderem testar) ──
+function levNumero(txt) {
+  if (txt == null) return null;
+  var s = String(txt).trim().toLowerCase().replace(",", ".");
+  if (!s) return null;
+  var m = s.match(/^(\d+(?:\.\d+)?|\.\d+)\s*(s|seg|m|min)?\.?$/);
+  if (!m) return NaN;
+  var n = parseFloat(m[1]);
+  return (m[2] === "s" || m[2] === "seg") ? n / 60 : n;
+}
+function levArr(n, c) { var f = Math.pow(10, c); return Math.round((n + 1e-9) * f) / f; }
+function levTxt(n) { return n == null || isNaN(n) ? "" : String(levArr(n, 2)).replace(".", ","); }
+function levMin(n) {
+  if (n == null || isNaN(n)) return "—";
+  if (n > 0 && n < 1) return Math.round(n * 60) + " seg";
+  if (n >= 60) { var t = Math.round(n), hh = Math.floor(t / 60), mm = t % 60; return hh + "h" + String(mm).padStart(2, "0"); }
+  return String(levArr(n, 1)).replace(".", ",") + " min";
+}
+function levFator(un) { return (un === "m2" || un === "m") ? 100 : 1; }
+function levRitmo(e, chao) {
+  if (!chao) return e.tempo_unidade == null ? null : Number(e.tempo_unidade);
+  var tp = e.tempo_passos || {}, soma = 0, tem = false;
+  (e.passos || []).forEach(function(p) { if (tp[p] != null) { soma += Number(tp[p]); tem = true; } });
+  return tem ? soma : null;
+}
+function levTempo(e, un, chao) {
+  if (e.tempo_total != null) return Number(e.tempo_total);
+  var r = levRitmo(e, chao);
+  if (r == null) return null;
+  if (un === "zona") return r;
+  if (e.quantidade == null) return null;
+  return Number(e.quantidade) * r / levFator(un);
+}
+// Escrever o total a mao: acha o ritmo ao contrario. So fica como total fixo
+// quando nao ha por onde o repartir (sem quantidade, ou chao sem tempos por passo).
+function levComTotal(e, un, chao, total) {
+  if (total == null) return { tempo_total: null };
+  var q = un === "zona" ? 1 : Number(e.quantidade || 0);
+  if (!(q > 0)) return { tempo_total: total };
+  var r = total * levFator(un) / q;
+  if (!chao) return { tempo_total: null, tempo_unidade: levArr(r, 4) };
+  var antes = levRitmo(e, true), ps = e.passos || [];
+  var tp = Object.assign({}, e.tempo_passos || {});
+  if (ps.length === 1) { tp[ps[0]] = levArr(r, 4); return { tempo_total: null, tempo_passos: tp }; }
+  var completos = ps.length > 0 && ps.every(function(p) { return tp[p] != null; });
+  if (!completos || !(antes > 0)) return { tempo_total: total };
+  ps.forEach(function(p) { tp[p] = levArr(Number(tp[p]) * r / antes, 4); });
+  return { tempo_total: null, tempo_passos: tp };
+}
+// zonas: [{dias, els:[{e, un, chao}]}] -> tempo por dia da semana (1..7), so o que esta no plano
+function levTotais(zonas, diasCliente) {
+  var dias = {}, extra = 0, fora = 0, porContar = 0;
+  (diasCliente || []).forEach(function(d) { dias[d] = 0; });
+  zonas.forEach(function(z) {
+    z.els.forEach(function(x) {
+      var t = levTempo(x.e, x.un, x.chao);
+      if (!x.e.no_plano) { fora += t || 0; return; }
+      if (t == null) { porContar++; return; }
+      if (x.e.frequencia === "visita") (z.dias || []).forEach(function(d) { if (dias[d] != null) dias[d] += t; });
+      else if (x.e.frequencia === "semanal") { var d0 = (x.e.dias || [])[0]; if (dias[d0] != null && (z.dias || []).indexOf(d0) >= 0) dias[d0] += t; else porContar++; }
+      else extra += t;
+    });
+  });
+  return { dias: dias, extra: extra, fora: fora, porContar: porContar };
+}
+function levLimpo(s) { return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " "); }
+// "rodape" e "Rodapés" sao a mesma coisa: compara sem acentos nem plurais
+function levRaiz(s) { return levLimpo(s).split(" ").map(function(p) { return p.length > 3 ? p.replace(/(oes|aes)$/, "ao").replace(/s$/, "") : p; }).join(" "); }
+
+// ── guardar no aparelho e enviar ──
+function levUuid() {
+  try { if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID(); } catch (e) {}
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+}
+function levLerLocal(k, d) { try { var v = window.localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+function levPorLocal(k, v) { try { window.localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+var LEV = { fila: null, v: 0, aEnviar: false, relogio: null, ouvintes: [], estado: "guardado", erro: "", semEspaco: false };
+function levFila() { if (!LEV.fila) LEV.fila = levLerLocal("sc_lev_fila", {}); return LEV.fila; }
+function levAvisar() { LEV.ouvintes.slice().forEach(function(f) { f(); }); }
+function levGravar(tabela, linha) {
+  var f = levFila(), r = {};
+  LEV_COLS[tabela].forEach(function(c) { r[c] = linha[c] === undefined ? null : linha[c]; });
+  f[tabela + ":" + linha.id] = { t: tabela, r: r, v: ++LEV.v + "-" + Date.now() };
+  LEV.semEspaco = !levPorLocal("sc_lev_fila", f);
+  if (LEV.estado !== "a enviar") LEV.estado = "por enviar";
+  levAvisar();
+  clearTimeout(LEV.relogio);
+  LEV.relogio = setTimeout(levEnviar, 700);
+}
+async function levPost(tabela, linhas) {
+  try {
+    var r = await fetch(SUPABASE_URL + "/rest/v1/" + tabela + "?on_conflict=id", {
+      method: "POST", scSilencioso: true, body: JSON.stringify(linhas),
+      headers: dbHeaders({ "Prefer": "resolution=merge-duplicates,return=minimal" })
+    });
+    if (r.ok) return { ok: true };
+    var txt = ""; try { txt = await r.text(); } catch (e) {}
+    return { ok: false, status: r.status, txt: txt };
+  } catch (e) { return { ok: false, status: 0, txt: "" }; }
+}
+async function levEnviar() {
+  if (LEV.aEnviar) return;
+  var f = levFila();
+  if (!Object.keys(f).length) { LEV.estado = "guardado"; LEV.erro = ""; levAvisar(); return; }
+  LEV.aEnviar = true; LEV.estado = "a enviar"; levAvisar();
+  var semRede = false, erro = "";
+  function tirar(k, v) { if (f[k] && f[k].v === v) delete f[k]; }
+  for (var i = 0; i < LEV_ORDEM.length && !semRede; i++) {
+    var ks = Object.keys(f).filter(function(k) { return f[k].t === LEV_ORDEM[i]; });
+    if (!ks.length) continue;
+    var vs = ks.map(function(k) { return f[k].v; });
+    var res = await levPost(LEV_ORDEM[i], ks.map(function(k) { return f[k].r; }));
+    if (res.ok) { ks.forEach(function(k, j) { tirar(k, vs[j]); }); continue; }
+    if (res.status === 0 || res.status >= 500 || res.status === 429) { semRede = true; break; }
+    if (res.status === 401) { erro = "a sessão terminou — entra outra vez, nada se perdeu"; break; }
+    for (var j = 0; j < ks.length; j++) {
+      if (!f[ks[j]]) continue;
+      var v1 = f[ks[j]].v, um = await levPost(LEV_ORDEM[i], [f[ks[j]].r]);
+      if (um.ok) tirar(ks[j], v1); else erro = "a base de dados recusou uma alteração (" + um.status + ")";
+    }
+  }
+  levPorLocal("sc_lev_fila", f);
+  LEV.aEnviar = false; LEV.erro = erro;
+  var restam = Object.keys(f).length;
+  LEV.estado = !restam ? "guardado" : semRede ? "sem rede" : erro ? "erro" : "por enviar";
+  levAvisar();
+  if (restam) { clearTimeout(LEV.relogio); LEV.relogio = setTimeout(levEnviar, LEV.estado === "por enviar" ? 700 : 15000); }
+}
+async function levLer(tabela, q) {
+  try {
+    var r = await fetch(SUPABASE_URL + "/rest/v1/" + tabela + q, { headers: dbHeaders() });
+    if (!r.ok) return null;
+    var d = await r.json();
+    return Array.isArray(d) ? d : null;
+  } catch (e) { return null; }
+}
+// o que esta por enviar ganha sempre ao que veio do servidor
+function levJuntar(tabela, linhas, filtro) {
+  var m = {}, f = levFila();
+  (linhas || []).forEach(function(l) { m[l.id] = l; });
+  Object.keys(f).forEach(function(k) { var x = f[k]; if (x.t === tabela && (!filtro || filtro(x.r))) m[x.r.id] = Object.assign({}, m[x.r.id], x.r); });
+  return Object.keys(m).map(function(k) { return m[k]; });
+}
+
+function LevNum(p) {
+  const [txt, setTxt] = useState(null);
+  var mau = txt != null && isNaN(levNumero(txt) == null ? 0 : levNumero(txt));
+  return React.createElement("input", {
+    type: "text", inputMode: "decimal", "aria-label": p.rotulo, placeholder: p.vazio || "—", disabled: p.fechado,
+    value: txt != null ? txt : levTxt(p.valor),
+    onFocus: function(ev) { setTxt(levTxt(p.valor)); var el = ev.target; setTimeout(function() { try { el.select(); } catch (e) {} }, 0); },
+    onBlur: function() { setTxt(null); },
+    onKeyDown: function(ev) { if (ev.key === "Enter") ev.target.blur(); },
+    onChange: function(ev) { setTxt(ev.target.value); var n = levNumero(ev.target.value); if (n == null || !isNaN(n)) p.aoMudar(n); },
+    style: Object.assign({ width: p.largura || 62, padding: "10px 8px", border: "1px solid " + (mau ? "#DC2626" : "#CBD5E1"), borderRadius: 9, fontSize: 15, fontFamily: "inherit", color: "#1A3A5C", textAlign: "right", background: "#fff" }, p.estilo || {})
+  });
+}
+
+function Levantamentos() {
+  var h = React.createElement;
+  const [larg, setLarg] = useState(window.innerWidth || 1200);
+  const [, bater] = useState(0);
+  const [lista, setLista] = useState(null);
+  const [cat, setCat] = useState(null);
+  const [doc, setDoc] = useState(null);
+  const [zonaId, setZonaId] = useState(null);
+  const [novo, setNovo] = useState(null);
+  const [clientes, setClientes] = useState([]);
+  const [juntar, setJuntar] = useState(null);
+  const [arquivados, setArquivados] = useState(false);
+
+  useEffect(function() {
+    function r() { setLarg(window.innerWidth); }
+    function o() { bater(function(n) { return n + 1; }); }
+    window.addEventListener("resize", r); window.addEventListener("online", levEnviar);
+    LEV.ouvintes.push(o);
+    levEnviar(); carregar();
+    db.list("clientes", "?select=id,name,ativo&order=name").then(function(c) { setClientes((c || []).filter(function(x) { return x.ativo !== false; })); });
+    return function() { window.removeEventListener("resize", r); window.removeEventListener("online", levEnviar); LEV.ouvintes = LEV.ouvintes.filter(function(f) { return f !== o; }); };
+  }, []);
+
+  async function carregar() {
+    var r = await Promise.all([
+      levLer("levantamento", "?select=*&order=atualizado_em.desc"),
+      levLer("tipo_zona", "?select=*&ativo=is.true&order=ordem"),
+      levLer("elemento", "?select=*&ativo=is.true&order=ordem"),
+      levLer("tipo_zona_elemento", "?select=*&ativo=is.true&order=ordem"),
+      levLer("elemento_tarefa", "?select=*&ativo=is.true")
+    ]);
+    var guardado = levLerLocal("sc_lev_cat", null);
+    var base = r[1] && r[2] && r[3] && r[4] ? { tipos: r[1], elementos: r[2], ligacoes: r[3], tarefas: r[4] } : guardado;
+    if (base) {
+      var c = { tipos: levJuntar("tipo_zona", base.tipos), elementos: levJuntar("elemento", base.elementos), ligacoes: levJuntar("tipo_zona_elemento", base.ligacoes), tarefas: levJuntar("elemento_tarefa", base.tarefas) };
+      setCat(c); levPorLocal("sc_lev_cat", c);
+    } else setCat({ falhou: true, tipos: [], elementos: [], ligacoes: [], tarefas: [] });
+    var l = levJuntar("levantamento", r[0] || levLerLocal("sc_lev_lista", []));
+    setLista(l); levPorLocal("sc_lev_lista", l);
+  }
+  function mudarCat(c) { setCat(c); levPorLocal("sc_lev_cat", c); }
+
+  async function abrir(l) {
+    var local = levLerLocal("sc_lev_doc_" + l.id, null);
+    var zs = await levLer("levantamento_zona", "?select=*&levantamento_id=eq." + l.id + "&ativo=is.true&order=ordem"), es = [];
+    if (zs && zs.length) es = await levLer("levantamento_elemento", "?select=*&zona_id=in.(" + zs.map(function(z) { return z.id; }).join(",") + ")&ativo=is.true&order=ordem");
+    if (!zs || !es) {
+      if (!local) { window.alert("Não consegui abrir este levantamento: sem ligação, e ainda não está guardado neste aparelho."); return; }
+      zs = local.zonas; es = local.els;
+    }
+    zs = levJuntar("levantamento_zona", zs, function(r) { return r.levantamento_id === l.id; });
+    var ids = {}; zs.forEach(function(z) { ids[z.id] = 1; });
+    es = levJuntar("levantamento_elemento", es, function(r) { return ids[r.zona_id]; });
+    var d = { lev: l, zonas: zs, els: es };
+    levPorLocal("sc_lev_doc_" + l.id, d);
+    setDoc(d);
+    var v = zs.filter(function(z) { return z.ativo !== false; }).sort(function(a, b) { return a.ordem - b.ordem; });
+    setZonaId(v.length ? v[0].id : null); setJuntar(null);
+  }
+  function tocar(d) {
+    d.lev = Object.assign({}, d.lev, { atualizado_em: new Date().toISOString() });
+    levGravar("levantamento", d.lev);
+    levPorLocal("sc_lev_doc_" + d.lev.id, d);
+    setDoc(d);
+    setLista(function(l) { var n = (l || []).filter(function(x) { return x.id !== d.lev.id; }); n.unshift(d.lev); levPorLocal("sc_lev_lista", n); return n; });
+  }
+  function mudarLev(p) { tocar(Object.assign({}, doc, { lev: Object.assign({}, doc.lev, p) })); }
+  function mudarZona(id, p) {
+    var d = Object.assign({}, doc);
+    d.zonas = d.zonas.map(function(z) { if (z.id !== id) return z; var n = Object.assign({}, z, p); levGravar("levantamento_zona", n); return n; });
+    tocar(d);
+  }
+  function mudarEl(id, p) {
+    var d = Object.assign({}, doc), alvo = d.els.find(function(e) { return e.id === id; });
+    d.els = d.els.map(function(e) {
+      var n = null;
+      if (e.id === id) n = Object.assign({}, e, p);
+      // corrente e fundo sao a mesma louca: a contagem e uma so
+      else if (("quantidade" in p || "aproximada" in p) && e.ativo !== false && e.zona_id === alvo.zona_id && e.elemento_id === alvo.elemento_id && (e.material || null) === (alvo.material || null)) {
+        n = Object.assign({}, e); if ("quantidade" in p) n.quantidade = p.quantidade; if ("aproximada" in p) n.aproximada = p.aproximada;
+      }
+      if (n) { levGravar("levantamento_elemento", n); return n; }
+      return e;
+    });
+    tocar(d);
+  }
+
+  // ── catalogo ──
+  function el(id) { return cat.elementos.find(function(x) { return x.id === id; }) || { id: id, nome: "?", unidade: "un" }; }
+  function tipo(id) { return cat.tipos.find(function(x) { return x.id === id; }) || { nome: "Zona" }; }
+  function tarefa(eid, mat, prof) {
+    var ts = cat.tarefas.filter(function(t) { return t.elemento_id === eid && t.profundidade === prof; });
+    return ts.find(function(t) { return (t.material || null) === (mat || null); }) || ts.find(function(t) { return !t.material; }) || null;
+  }
+  function eChao(e) {
+    if (e.nome === "Chão") return true;
+    if (e.unidade !== "m2") return false;
+    var ts = cat.tarefas.filter(function(t) { return t.elemento_id === e.id; });
+    return !ts.length || ts.some(function(t) { return (t.passos || []).some(function(p) { return p !== "limpar" && p !== "finalizar"; }); });
+  }
+  function doPadrao(eid, mat, prof) {
+    var t = tarefa(eid, mat, prof);
+    return { passos: t ? (t.passos || []).filter(function(p) { return p === "aspirar" || p === "mopar" || p === "lavar"; }) : [], tempo_passos: Object.assign({}, t && t.tempo_passos), tempo_unidade: t && t.tempo_padrao_min != null ? Number(t.tempo_padrao_min) : null };
+  }
+  function linhaNova(zid, e, ordem, prof) {
+    return Object.assign({ id: levUuid(), zona_id: zid, elemento_id: e.id, material: null, profundidade: prof || "corrente", quantidade: null, aproximada: false, tempo_total: null, frequencia: "visita", dias: [], no_plano: true, motivo_fora: null, ordem: ordem, nota: null, ativo: true, ate: null }, doPadrao(e.id, null, prof || "corrente"));
+  }
+  function criarTipo() {
+    var n = window.prompt("Nome do novo tipo de zona (ex.: Pavilhão, Bancada):"); if (!n || !n.trim()) return null;
+    var ja = cat.tipos.find(function(t) { return levRaiz(t.nome) === levRaiz(n); }); if (ja) return ja;
+    var t = { id: levUuid(), nome: n.trim(), ordem: cat.tipos.length + 1, ativo: true };
+    levGravar("tipo_zona", t); mudarCat(Object.assign({}, cat, { tipos: cat.tipos.concat([t]) }));
+    return t;
+  }
+
+  // ── accoes ──
+  function novaZona(t) {
+    if (!t) return;
+    var vivas = doc.zonas.filter(function(z) { return z.ativo !== false; });
+    var z = { id: levUuid(), levantamento_id: doc.lev.id, tipo_zona_id: t.id, nome: null, dias: (doc.lev.dias || []).slice(), ordem: vivas.reduce(function(m, x) { return Math.max(m, x.ordem); }, 0) + 1, nota: null, ativo: true, ate: null };
+    var ls = cat.ligacoes.filter(function(l) { return l.tipo_zona_id === t.id; }).sort(function(a, b) { return a.ordem - b.ordem; });
+    var novos = ls.map(function(l, i) { return linhaNova(z.id, el(l.elemento_id), i + 1); });
+    levGravar("levantamento_zona", z); novos.forEach(function(e) { levGravar("levantamento_elemento", e); });
+    tocar(Object.assign({}, doc, { zonas: doc.zonas.concat([z]), els: doc.els.concat(novos) }));
+    setZonaId(z.id); setJuntar(null);
+  }
+  function copiarZona(z) {
+    var n = window.prompt("Nome da nova zona (igual a " + (z.nome || tipo(z.tipo_zona_id).nome) + ", mas independente):", ""); if (n == null) return;
+    var nz = Object.assign({}, z, { id: levUuid(), nome: n.trim() || null, ordem: doc.zonas.reduce(function(m, x) { return Math.max(m, x.ordem); }, 0) + 1 });
+    var ne = doc.els.filter(function(e) { return e.zona_id === z.id && e.ativo !== false; }).map(function(e) { return Object.assign({}, e, { id: levUuid(), zona_id: nz.id }); });
+    levGravar("levantamento_zona", nz); ne.forEach(function(e) { levGravar("levantamento_elemento", e); });
+    tocar(Object.assign({}, doc, { zonas: doc.zonas.concat([nz]), els: doc.els.concat(ne) }));
+    setZonaId(nz.id); setJuntar(null);
+  }
+  function tirarZona(z) {
+    if (!window.confirm("Tirar esta zona do levantamento?\n\nFica no histórico, não se apaga nada.")) return;
+    mudarZona(z.id, { ativo: false, ate: phHoje() });
+    var r = doc.zonas.filter(function(x) { return x.id !== z.id && x.ativo !== false; }).sort(function(a, b) { return a.ordem - b.ordem; });
+    setZonaId(r.length ? r[0].id : null);
+  }
+  function diaCliente(d) {
+    var tem = doc.lev.dias.indexOf(d) >= 0;
+    var nd = tem ? doc.lev.dias.filter(function(x) { return x !== d; }) : doc.lev.dias.concat([d]).sort();
+    var dc = Object.assign({}, doc, { lev: Object.assign({}, doc.lev, { dias: nd }) });
+    if (tem) {
+      var usadas = doc.zonas.filter(function(z) { return z.ativo !== false && z.dias.indexOf(d) >= 0; });
+      if (usadas.length && !window.confirm("Deixar de ir à " + LEV_DIAS_N[d - 1] + "?\n\nEsse dia sai também de " + (usadas.length === 1 ? "1 zona" : usadas.length + " zonas") + ".")) return;
+      dc.zonas = dc.zonas.map(function(z) { return usadas.indexOf(z) < 0 ? z : semDia(z, d); });
+      var ids = usadas.map(function(z) { return z.id; });
+      dc.els = dc.els.map(function(e) { return ids.indexOf(e.zona_id) < 0 || (e.dias || []).indexOf(d) < 0 ? e : elSemDia(e, d); });
+    } else if (doc.lev.dias.length === 0) {
+      // primeiro dia: as zonas ainda sem dias acompanham
+      dc.zonas = dc.zonas.map(function(z) { if (z.ativo === false || z.dias.length) return z; var n = Object.assign({}, z, { dias: [d] }); levGravar("levantamento_zona", n); return n; });
+    }
+    tocar(dc);
+  }
+  function semDia(z, d) { var n = Object.assign({}, z, { dias: z.dias.filter(function(x) { return x !== d; }) }); levGravar("levantamento_zona", n); return n; }
+  function elSemDia(e, d) { var n = Object.assign({}, e, { dias: e.dias.filter(function(x) { return x !== d; }) }); levGravar("levantamento_elemento", n); return n; }
+  function diaZona(z, d) {
+    var tem = z.dias.indexOf(d) >= 0, dc = Object.assign({}, doc);
+    if (tem) {
+      dc.zonas = dc.zonas.map(function(x) { return x.id === z.id ? semDia(x, d) : x; });
+      dc.els = dc.els.map(function(e) { return e.zona_id === z.id && (e.dias || []).indexOf(d) >= 0 ? elSemDia(e, d) : e; });
+      tocar(dc);
+    } else mudarZona(z.id, { dias: z.dias.concat([d]).sort() });
+  }
+  function mudarMaterial(e, v) {
+    if (v === "__novo") {
+      v = window.prompt("Que material é? (ex.: Madeira lacada, Inox)"); if (!v || !v.trim()) return; v = v.trim();
+      var ig = materiais(e.elemento_id).find(function(m) { return levRaiz(m) === levRaiz(v); }); if (ig) v = ig;
+    }
+    mudarEl(e.id, Object.assign({ material: v || null, tempo_total: null }, doPadrao(e.elemento_id, v || null, e.profundidade)));
+  }
+  function materiais(eid) {
+    var m = {};
+    cat.tarefas.forEach(function(t) { if (t.elemento_id === eid && t.material) m[t.material] = 1; });
+    doc.els.forEach(function(e) { if (e.elemento_id === eid && e.material && e.ativo !== false) m[e.material] = 1; });
+    return Object.keys(m).sort();
+  }
+  function acrescentar(e, z) {
+    var c = cat;
+    if (e.nova) {
+      e = { id: levUuid(), nome: e.nome, unidade: e.unidade, ordem: cat.elementos.length + 1, ativo: true };
+      levGravar("elemento", e); c = Object.assign({}, c, { elementos: c.elementos.concat([e]) });
+    }
+    if (!c.ligacoes.some(function(l) { return l.tipo_zona_id === z.tipo_zona_id && l.elemento_id === e.id; })) {
+      var l = { id: levUuid(), tipo_zona_id: z.tipo_zona_id, elemento_id: e.id, ordem: e.ordem || 0, ativo: true };
+      levGravar("tipo_zona_elemento", l); c = Object.assign({}, c, { ligacoes: c.ligacoes.concat([l]) });
+    }
+    if (c !== cat) mudarCat(c);
+    var n = linhaNova(z.id, e, doc.els.filter(function(x) { return x.zona_id === z.id; }).reduce(function(m, x) { return Math.max(m, x.ordem); }, 0) + 1);
+    levGravar("levantamento_elemento", n);
+    tocar(Object.assign({}, doc, { els: doc.els.concat([n]) }));
+    setJuntar(null);
+  }
+  function porFundo(e) {
+    var n = Object.assign({}, e, { id: levUuid(), profundidade: "fundo", frequencia: "quinzenal", dias: [], tempo_total: null }, doPadrao(e.elemento_id, e.material, "fundo"));
+    levGravar("levantamento_elemento", n);
+    tocar(Object.assign({}, doc, { els: doc.els.concat([n]) }));
+  }
+  function guardarPadrao(e, x, chao) {
+    var t = cat.tarefas.find(function(y) { return y.elemento_id === e.elemento_id && y.profundidade === e.profundidade && (y.material || null) === (e.material || null); });
+    var r = levRitmo(e, chao);
+    if (!window.confirm("Guardar " + levMin(r) + unidade(x.unidade) + " como tempo-padrão de " + x.nome + (e.material ? " (" + e.material + ")" : "") + (e.profundidade === "fundo" ? ", limpeza de fundo" : "") + "?\n\nPassa a vir preenchido nos próximos levantamentos. Os que já existem não mudam.")) return;
+    var base = t || Object.assign({}, tarefa(e.elemento_id, e.material, e.profundidade) || { passos: chao ? [] : ["limpar"], produto: null, dose: null, pano: null, tempo_contacto_min: null, nota: null }, { id: levUuid(), elemento_id: e.elemento_id, material: e.material || null, profundidade: e.profundidade, ativo: true });
+    // material novo: o produto nao se herda, porque e o material que o decide
+    if (!t && e.material) base = Object.assign({}, base, { produto: null, dose: null, pano: null, tempo_contacto_min: null, nota: null });
+    var n = Object.assign({}, base, chao ? { passos: e.passos.slice(), tempo_passos: Object.assign({}, base.tempo_passos, e.tempo_passos) } : { tempo_padrao_min: r, tempo_passos: base.tempo_passos || {} });
+    levGravar("elemento_tarefa", n);
+    mudarCat(Object.assign({}, cat, { tarefas: cat.tarefas.filter(function(y) { return y.id !== n.id; }).concat([n]) }));
+  }
+  function unidade(u) { return u === "m2" ? " por 100 m²" : u === "m" ? " por 100 m" : u === "zona" ? " sempre" : " cada"; }
+
+  // ── estilos ──
+  var azul = "#1A3A5C", cinza = "#64748B";
+  var caixa = { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 14, padding: 16 };
+  var bP = { background: azul, color: "#fff", border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" };
+  var bS = { background: "#fff", color: "#475569", border: "1px solid #CBD5E1", borderRadius: 10, padding: "10px 14px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
+  var bL = { background: "transparent", border: "none", color: "#185FA5", fontSize: 13.5, fontWeight: 800, cursor: "pointer", padding: "10px 4px", fontFamily: "inherit" };
+  var sel = { padding: "10px 8px", border: "1px solid #CBD5E1", borderRadius: 9, fontSize: 14, fontFamily: "inherit", color: azul, background: "#fff", maxWidth: "100%" };
+  var rot = { fontSize: 12, color: cinza, marginBottom: 5 };
+  function bolas(on, pode, aoTocar, quem) {
+    return h("div", { style: { display: "flex", gap: 5, flexWrap: "wrap" } }, LEV_DIAS.map(function(l, i) {
+      var d = i + 1, a = on.indexOf(d) >= 0, p = !pode || pode.indexOf(d) >= 0;
+      return h("button", { key: d, disabled: !p, "aria-pressed": a, "aria-label": quem + ": " + LEV_DIAS_N[i], title: p ? LEV_DIAS_N[i] : "Não vamos a este cliente à " + LEV_DIAS_N[i], onClick: function() { aoTocar(d); },
+        style: { width: 38, height: 38, borderRadius: "50%", border: a ? "none" : "1px solid #E2EBF4", background: a ? azul : "#F8FAFC", color: a ? "#fff" : p ? "#64748B" : "#D5DDE6", fontSize: 13, fontWeight: 800, cursor: p ? "pointer" : "not-allowed", fontFamily: "inherit" } }, l);
+    }));
+  }
+  function interruptor(on, f, nome) {
+    return h("button", { role: "switch", "aria-checked": on, "aria-label": nome + ": no plano", onClick: f, style: { width: 46, height: 28, borderRadius: 14, border: "none", background: on ? "#0F6E56" : "#CBD5E1", position: "relative", cursor: "pointer", flexShrink: 0 } },
+      h("span", { style: { position: "absolute", top: 3, left: on ? 21 : 3, width: 22, height: 22, borderRadius: "50%", background: "#fff" } }));
+  }
+  function estadoGravar() {
+    var n = Object.keys(levFila()).length;
+    var e = LEV.semEspaco ? ["O aparelho não tem espaço para guardar", "#B42318", "#FEF2F2"] :
+      LEV.estado === "guardado" ? ["✓ Guardado", "#0F6E56", "#E8F5EF"] :
+      LEV.estado === "sem rede" ? ["Sem rede — guardado neste aparelho", "#8A5A00", "#FFF6E0"] :
+      LEV.estado === "erro" ? [LEV.erro, "#B42318", "#FEF2F2"] : ["A guardar…", cinza, "#F1F5F9"];
+    return h("span", { role: "status", title: n ? n + " alterações por enviar" : "", style: { fontSize: 12, fontWeight: 700, color: e[1], background: e[2], borderRadius: 8, padding: "6px 10px" } }, e[0]);
+  }
+
+  if (!lista || !cat) return h("div", { style: { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar…");
+
+  // ═══ LISTA ═══
+  if (!doc) {
+    var vis = lista.filter(function(l) { return arquivados ? l.ativo === false : l.ativo !== false; }).sort(function(a, b) { return String(b.atualizado_em).localeCompare(String(a.atualizado_em)); });
+    var sug = novo && novo.nome.trim() && !novo.client_id ? clientes.filter(function(c) { return levLimpo(c.name).indexOf(levLimpo(novo.nome)) >= 0; }).slice(0, 6) : [];
+    var criar = function() {
+      if (!novo.nome.trim()) return;
+      var l = { id: levUuid(), client_id: novo.client_id || null, nome: novo.nome.trim(), dias: [], nota: null, ativo: true, atualizado_em: new Date().toISOString() };
+      levGravar("levantamento", l); setNovo(null);
+      setLista([l].concat(lista)); levPorLocal("sc_lev_lista", [l].concat(lista));
+      var d = { lev: l, zonas: [], els: [] }; levPorLocal("sc_lev_doc_" + l.id, d); setDoc(d); setZonaId(null);
+    };
+    return h("div", null,
+      h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 16 } },
+        h("div", null, h("div", { style: { fontSize: 20, fontWeight: 900, color: azul } }, "Levantamentos"),
+          h("div", { style: { fontSize: 13, color: cinza, marginTop: 3 } }, "O que há em cada cliente, e quanto tempo leva.")),
+        h("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" } }, estadoGravar(), !novo && h("button", { style: bP, onClick: function() { setNovo({ nome: "", client_id: null }); } }, "+ Novo levantamento"))),
+      cat.falhou && h("div", { style: Object.assign({}, caixa, { background: "#FEF2F2", color: "#B42318", marginBottom: 12, fontSize: 13.5 }) }, "Não consegui ler o catálogo. Confirma a ligação e volta a abrir este módulo."),
+      novo && h("div", { style: Object.assign({}, caixa, { marginBottom: 14 }) },
+        h("div", { style: rot }, "Cliente"),
+        h("input", { autoFocus: true, value: novo.nome, placeholder: "Escreve o nome (cliente actual ou potencial)", "aria-label": "Nome do cliente", onChange: function(ev) { setNovo({ nome: ev.target.value, client_id: null }); }, onKeyDown: function(ev) { if (ev.key === "Enter") criar(); }, style: Object.assign({}, sel, { width: "100%", fontSize: 16, boxSizing: "border-box" }) }),
+        sug.length > 0 && h("div", { style: { display: "flex", gap: 7, flexWrap: "wrap", marginTop: 9 } }, sug.map(function(c) { return h("button", { key: c.id, style: bS, onClick: function() { setNovo({ nome: c.name, client_id: c.id }); } }, c.name); })),
+        h("div", { style: { fontSize: 12.5, color: cinza, marginTop: 9 } }, novo.client_id ? "✓ Ligado à ficha " + novo.client_id : "Se já for cliente, escolhe-o na lista. Se não, fica só o nome."),
+        h("div", { style: { display: "flex", gap: 8, marginTop: 13 } }, h("button", { style: bP, onClick: criar }, "Começar"), h("button", { style: bS, onClick: function() { setNovo(null); } }, "Cancelar"))),
+      vis.length === 0 ? h("div", { style: Object.assign({}, caixa, { textAlign: "center", color: cinza, padding: 34, fontSize: 14 }) }, arquivados ? "Não há levantamentos arquivados." : "Ainda não há levantamentos.") :
+      vis.map(function(l) {
+        return h("div", { key: l.id, style: Object.assign({}, caixa, { display: "flex", alignItems: "center", gap: 10, marginBottom: 9 }) },
+          h("button", { onClick: function() { abrir(l); }, style: { flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: 0 } },
+            h("div", { style: { fontSize: 15.5, fontWeight: 800, color: azul } }, l.nome),
+            h("div", { style: { fontSize: 12.5, color: cinza, marginTop: 3 } }, (l.dias || []).length + (l.dias && l.dias.length === 1 ? " dia" : " dias") + " por semana · " + (l.client_id ? "ficha " + l.client_id : "sem ficha de cliente"))),
+          h("button", { style: bL, onClick: function() {
+            var a = l.ativo === false; if (!a && !window.confirm("Arquivar o levantamento de " + l.nome + "?\n\nNão se apaga: fica em “Ver arquivados”.")) return;
+            var n = Object.assign({}, l, { ativo: a }); levGravar("levantamento", n); setLista(lista.map(function(x) { return x.id === l.id ? n : x; }));
+          } }, l.ativo === false ? "Repor" : "Arquivar"));
+      }),
+      h("button", { style: bL, onClick: function() { setArquivados(!arquivados); } }, arquivados ? "‹ Voltar aos activos" : "Ver arquivados"));
+  }
+
+  // ═══ UM LEVANTAMENTO ═══
+  var zonas = doc.zonas.filter(function(z) { return z.ativo !== false; }).sort(function(a, b) { return a.ordem - b.ordem; });
+  function elsDa(z) { return doc.els.filter(function(e) { return e.zona_id === z.id && e.ativo !== false; }).sort(function(a, b) { return a.ordem - b.ordem || (a.profundidade === "fundo" ? 1 : -1); }); }
+  function paraContas(z) { return { dias: z.dias, els: elsDa(z).map(function(e) { var x = el(e.elemento_id); return { e: e, un: x.unidade, chao: eChao(x) }; }) }; }
+  var tot = levTotais(zonas.map(paraContas), doc.lev.dias);
+  var z = zonas.find(function(x) { return x.id === zonaId; }) || null;
+  var tabela = larg >= 1100, dias = doc.lev.dias || [];
+  function nomeZona(x) { return x.nome || tipo(x.tipo_zona_id).nome; }
+  function escolherTipo(v) { novaZona(v === "__novo" ? criarTipo() : cat.tipos.find(function(t) { return t.id === v; })); }
+  function maisZona(est) {
+    return h("select", { value: "", "aria-label": "Acrescentar zona", onChange: function(ev) { escolherTipo(ev.target.value); }, style: Object.assign({}, sel, { color: "#185FA5", fontWeight: 800 }, est) },
+      h("option", { value: "" }, "+ Acrescentar zona"), cat.tipos.map(function(t) { return h("option", { key: t.id, value: t.id }, t.nome); }), h("option", { value: "__novo" }, "Outro tipo…"));
+  }
+
+  // pecas de cada linha, usadas na tabela e nos cartoes
+  function pecas(e) {
+    var x = el(e.elemento_id), chao = eChao(x), un = x.unidade, t = tarefa(e.elemento_id, e.material, e.profundidade), r = levRitmo(e, chao), tempo = levTempo(e, un, chao);
+    var ms = materiais(e.elemento_id), faltaMat = !e.material && cat.tarefas.some(function(y) { return y.elemento_id === x.id && y.material; }) && !t;
+    var exacta = t && (t.material || null) === (e.material || null) ? t : null;
+    var padrao = exacta ? levRitmo(chao ? { passos: e.passos, tempo_passos: exacta.tempo_passos } : { tempo_unidade: exacta.tempo_padrao_min }, chao) : null;
+    var difere = r != null && e.tempo_total == null && (padrao == null || Math.abs(padrao - r) > 0.005);
+    var temFundo = e.profundidade === "corrente" && tarefa(e.elemento_id, e.material, "fundo") && !doc.els.some(function(y) { return y.ativo !== false && y.zona_id === e.zona_id && y.elemento_id === e.elemento_id && y.profundidade === "fundo" && (y.material || null) === (e.material || null); });
+    var metodo = t && (!e.material || exacta || !cat.tarefas.some(function(y) { return y.elemento_id === x.id && y.material; })) ? [t.produto, t.pano ? "pano " + t.pano : null].filter(Boolean).join(" · ") : "";
+    var U = un === "m2" ? "m²" : un;
+    return {
+      nome: h("div", null,
+        h("div", { style: { fontWeight: 800, fontSize: 14.5, color: azul } }, x.nome, e.profundidade === "fundo" && h("span", { style: { fontSize: 11, fontWeight: 800, background: "#EEE9FB", color: "#5B3FA8", borderRadius: 6, padding: "2px 7px", marginLeft: 7 } }, "fundo")),
+        un !== "zona" && h("select", { value: e.material || "", "aria-label": x.nome + ": material", onChange: function(ev) { mudarMaterial(e, ev.target.value); }, style: { border: "none", background: "transparent", color: faltaMat ? "#B45309" : "#185FA5", fontWeight: faltaMat ? 800 : 400, fontSize: 12.5, padding: "5px 0", fontFamily: "inherit", maxWidth: 170, cursor: "pointer" } },
+          h("option", { value: "" }, faltaMat ? "escolhe o material" : "material"), ms.map(function(m) { return h("option", { key: m, value: m }, m); }), h("option", { value: "__novo" }, "Outro…")),
+        metodo && h("div", { title: (t.dose ? "Dose " + t.dose + ". " : "") + (t.nota || ""), style: { fontSize: 11.5, color: "#7C8DA3" } }, metodo),
+        temFundo && h("button", { style: Object.assign({}, bL, { fontSize: 12, padding: "4px 0" }), onClick: function() { porFundo(e); } }, "+ limpeza de fundo")),
+      qtd: un === "zona" ? h("span", { style: { fontSize: 13, color: "#94A3B8" } }, "a zona") : h("div", { style: { display: "flex", alignItems: "center", gap: 5 } },
+        (un === "m2" || un === "m") && h("button", { "aria-pressed": !!e.aproximada, title: "Medida a olho", "aria-label": x.nome + ": medida a olho", onClick: function() { mudarEl(e.id, { aproximada: !e.aproximada }); }, style: { width: 32, height: 40, borderRadius: 8, border: "1px solid " + (e.aproximada ? azul : "#E2EBF4"), background: e.aproximada ? "#E3EEF9" : "#fff", color: e.aproximada ? azul : "#94A3B8", fontWeight: 800, cursor: "pointer" } }, "±"),
+        h(LevNum, { valor: e.quantidade, rotulo: x.nome + ": quantidade", largura: 58, aoMudar: function(n) {
+          var p = { quantidade: n };
+          if (e.tempo_total != null && n > 0) Object.assign(p, levComTotal(Object.assign({}, e, { quantidade: n }), un, chao, Number(e.tempo_total)));
+          mudarEl(e.id, p);
+        } }), h("span", { style: { fontSize: 13, color: cinza } }, U)),
+      chao: !chao ? null : h("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } }, LEV_PASSOS.map(function(p) {
+        var on = e.passos.indexOf(p[0]) >= 0;
+        return h("div", { key: p[0], style: { display: "flex", alignItems: "center", border: "1px solid " + (on ? "#0F6E56" : "#CBD5E1"), borderRadius: 10, overflow: "hidden", background: "#fff" } },
+          h("button", { "aria-pressed": on, onClick: function() { mudarEl(e.id, { passos: LEV_PASSOS.map(function(y) { return y[0]; }).filter(function(y) { return y === p[0] ? !on : e.passos.indexOf(y) >= 0; }) }); }, style: { border: "none", background: on ? "#0F6E56" : "#fff", color: on ? "#fff" : cinza, fontSize: 13, fontWeight: 700, padding: "11px 10px", cursor: "pointer", fontFamily: "inherit" } }, p[1]),
+          on && h(LevNum, { valor: (e.tempo_passos || {})[p[0]], rotulo: x.nome + ": minutos a " + p[1].toLowerCase() + " 100 m²", largura: 44, vazio: "min", estilo: { border: "none", borderRadius: 0, padding: "10px 6px" }, aoMudar: function(n) { var tp = Object.assign({}, e.tempo_passos); if (n == null) delete tp[p[0]]; else tp[p[0]] = n; mudarEl(e.id, { tempo_passos: tp, tempo_total: null }); } }));
+      })),
+      ritmo: h("div", null,
+        chao ? h("div", { style: { fontSize: 13.5, color: r == null ? "#94A3B8" : azul } }, r == null ? "min por 100 m²" : levMin(r) + " por 100 m²") :
+          h("div", { style: { display: "flex", alignItems: "center", gap: 5, fontSize: 13, color: cinza, whiteSpace: "nowrap" } }, h(LevNum, { valor: e.tempo_unidade, rotulo: x.nome + ": quanto demora, em minutos", largura: 52, aoMudar: function(n) { mudarEl(e.id, { tempo_unidade: n, tempo_total: null }); } }), "min" + unidade(un)),
+        padrao != null && difere && h("div", { style: { fontSize: 11.5, color: "#8A5A00", marginTop: 3 } }, "padrão: " + levMin(padrao)),
+        difere && h("button", { style: Object.assign({}, bL, { fontSize: 11.5, padding: "4px 0" }), onClick: function() { guardarPadrao(e, x, chao); } }, "Guardar como padrão")),
+      freq: h("div", { style: { display: "flex", gap: 5, flexWrap: "wrap" } },
+        h("select", { value: e.frequencia, "aria-label": x.nome + ": frequência", style: sel, onChange: function(ev) { var f = ev.target.value; mudarEl(e.id, { frequencia: f, dias: f === "visita" ? [] : (e.dias && e.dias.length ? e.dias : (z.dias.length ? [z.dias[z.dias.length - 1]] : [])) }); } }, LEV_FREQ.map(function(f) { return h("option", { key: f[0], value: f[0] }, f[1]); })),
+        e.frequencia !== "visita" && h("select", { value: (e.dias || [])[0] || "", "aria-label": x.nome + ": dia", style: Object.assign({}, sel, !(e.dias || []).length ? { borderColor: "#DC8A00" } : {}), onChange: function(ev) { mudarEl(e.id, { dias: ev.target.value ? [Number(ev.target.value)] : [] }); } }, h("option", { value: "" }, "que dia?"), z.dias.map(function(d) { return h("option", { key: d, value: d }, LEV_DIAS_N[d - 1]); }))),
+      tempo: h("div", { style: { display: "flex", alignItems: "center", gap: 5, justifyContent: "flex-end" } }, h(LevNum, { valor: tempo, rotulo: x.nome + ": tempo total em minutos", largura: 60, estilo: { fontWeight: 800 }, aoMudar: function(n) { mudarEl(e.id, n == null ? Object.assign({ tempo_total: null }, chao ? {} : { tempo_unidade: null }) : levComTotal(e, un, chao, n)); } }), h("span", { style: { fontSize: 13, color: cinza } }, "min")),
+      plano: interruptor(e.no_plano, function() { mudarEl(e.id, { no_plano: !e.no_plano, motivo_fora: null }); }, x.nome),
+      motivo: e.no_plano ? null : h("input", { value: e.motivo_fora || "", placeholder: "Fora do plano. Porquê? (ex.: não há horas contratadas)", "aria-label": x.nome + ": porque está fora", onChange: function(ev) { mudarEl(e.id, { motivo_fora: ev.target.value || null }); }, style: Object.assign({}, sel, { width: "100%", fontSize: 13, boxSizing: "border-box", background: "#F8FAFC" }) }),
+      tirar: h("button", { title: "Não há disto nesta zona", "aria-label": "Tirar " + x.nome, onClick: function() { mudarEl(e.id, { ativo: false, ate: phHoje() }); }, style: { border: "none", background: "transparent", color: "#94A3B8", fontSize: 20, width: 36, height: 40, cursor: "pointer" } }, "×")
+    };
+  }
+
+  function zonaAberta() {
+    var es = elsDa(z), tz = levTotais([paraContas(z)], dias), vals = z.dias.map(function(d) { return tz.dias[d] || 0; });
+    var base = levTotais([{ dias: [1], els: paraContas(z).els.filter(function(y) { return y.e.frequencia === "visita"; }) }], [1]).dias[1];
+    var max = vals.length ? Math.max.apply(null, vals) : 0, dMax = z.dias[vals.indexOf(max)];
+    var td = { padding: "11px 6px", borderBottom: "1px solid #F1F5F9", verticalAlign: "top" };
+    var busca = juntar == null ? "" : juntar.txt, naZona = {}; es.forEach(function(e) { naZona[e.elemento_id] = 1; });
+    var livres = cat.elementos.filter(function(x) { return !naZona[x.id] && levRaiz(x.nome).indexOf(levRaiz(busca)) >= 0; }).sort(function(a, b) { return a.nome.localeCompare(b.nome, "pt"); });
+    var igual = cat.elementos.find(function(x) { return levRaiz(x.nome) === levRaiz(busca); });
+    return h("div", { style: Object.assign({}, caixa, { minWidth: 0 }) },
+      h("div", { style: { display: "flex", gap: 18, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 14 } },
+        h("div", null, h("div", { style: rot }, "Zona base"), h("div", { style: { fontSize: 16, fontWeight: 800, color: azul, padding: "9px 0" } }, tipo(z.tipo_zona_id).nome)),
+        h("div", null, h("div", { style: rot }, "Nome (opcional)"), h("input", { key: z.id, value: z.nome || "", placeholder: "ex.: Cycling", "aria-label": "Nome da zona", onChange: function(ev) { mudarZona(z.id, { nome: ev.target.value || null }); }, style: Object.assign({}, sel, { width: 170 }) })),
+        h("div", null, h("div", { style: rot }, "Dias desta zona"), bolas(z.dias, dias, function(d) { diaZona(z, d); }, "Dias desta zona")),
+        h("div", { style: { marginLeft: "auto", display: "flex", gap: 7 } }, h("button", { style: bS, onClick: function() { copiarZona(z); } }, "Copiar zona"), h("button", { style: bS, onClick: function() { tirarZona(z); } }, "Tirar"))),
+      es.length === 0 && h("div", { style: { padding: "20px 0", color: cinza, fontSize: 14 } }, "Este tipo de zona ainda não tem elementos. Acrescenta o que lá houver: da próxima vez já aparecem."),
+      tabela ? es.length > 0 && h("table", { style: { width: "100%", borderCollapse: "collapse" } },
+        h("thead", null, h("tr", null, ["Elemento", "Quantidade", "Quanto demora", "Frequência", "Tempo", "No plano", ""].map(function(c, i) { return h("th", { key: i, style: { textAlign: i === 4 ? "right" : "left", fontSize: 12, color: cinza, fontWeight: 700, padding: "0 6px 9px", borderBottom: "1px solid #E2EBF4" } }, c); }))),
+        es.map(function(e) { var p = pecas(e), o = { opacity: e.no_plano ? 1 : .5 };
+          return h("tbody", { key: e.id }, h("tr", null,
+            h("td", { style: Object.assign({}, td, o) }, p.nome), h("td", { style: Object.assign({}, td, o) }, p.qtd),
+            h("td", { style: Object.assign({}, td, o) }, p.chao, p.chao && h("div", { style: { height: 6 } }), p.ritmo),
+            h("td", { style: Object.assign({}, td, o) }, p.freq), h("td", { style: Object.assign({}, td, o) }, p.tempo),
+            h("td", { style: Object.assign({}, td, { paddingTop: 17 }) }, p.plano), h("td", { style: td }, p.tirar)),
+            p.motivo && h("tr", null, h("td", { colSpan: 7, style: { padding: "0 6px 11px", borderBottom: "1px solid #F1F5F9" } }, p.motivo))); })) :
+      h("div", { style: { display: "grid", gridTemplateColumns: larg >= 760 ? "1fr 1fr" : "1fr", gap: 10 } }, es.map(function(e) { var p = pecas(e);
+        function campo(l, c) { return c && h("div", { style: { marginTop: 11 } }, h("div", { style: rot }, l), c); }
+        return h("div", { key: e.id, style: { border: "1px solid #E2EBF4", borderRadius: 12, padding: 13, background: e.no_plano ? "#fff" : "#F8FAFC", minWidth: 0 } },
+          h("div", { style: { display: "flex", alignItems: "flex-start", gap: 6 } }, h("div", { style: { flex: 1, minWidth: 0 } }, p.nome), p.plano, p.tirar),
+          e.no_plano ? [h("div", { key: 1, style: { display: "flex", gap: 14, flexWrap: "wrap", alignItems: "flex-end" } }, el(e.elemento_id).unidade !== "zona" && campo("Quantidade", p.qtd), campo("Tempo", p.tempo)), h("div", { key: 2 }, campo("Minutos por 100 m²", p.chao)), h("div", { key: 3 }, campo("Quanto demora", p.ritmo)), h("div", { key: 4 }, campo("Frequência", p.freq))] : h("div", { style: { marginTop: 9 } }, p.motivo)); })),
+      juntar == null ? h("button", { style: bL, onClick: function() { setJuntar({ txt: "", un: "un" }); } }, "+ Acrescentar elemento") :
+      h("div", { style: { background: "#F7FAFF", border: "1px solid #DCE7F3", borderRadius: 12, padding: 13, marginTop: 12 } },
+        h("input", { autoFocus: true, value: busca, placeholder: "Procura no catálogo, ou escreve um novo", "aria-label": "Procurar elemento", onChange: function(ev) { setJuntar(Object.assign({}, juntar, { txt: ev.target.value })); }, style: Object.assign({}, sel, { width: "100%", fontSize: 16, boxSizing: "border-box" }) }),
+        h("div", { style: { display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 } }, livres.map(function(x) { return h("button", { key: x.id, style: bS, onClick: function() { acrescentar(x, z); } }, x.nome); })),
+        igual && naZona[igual.id] && h("div", { style: { fontSize: 13, color: "#8A5A00", marginTop: 9 } }, igual.nome + " já está nesta zona. ", h("button", { style: Object.assign({}, bL, { padding: 0 }), onClick: function() { acrescentar(igual, z); } }, "Acrescentar outra vez"), " se houver de outro material."),
+        busca.trim() && !igual && h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 11, paddingTop: 11, borderTop: "1px solid #DCE7F3", fontSize: 13.5, color: cinza } }, "Não existe. Conta-se", 
+          h("select", { value: juntar.un, "aria-label": "Unidade", style: sel, onChange: function(ev) { setJuntar(Object.assign({}, juntar, { un: ev.target.value })); } }, h("option", { value: "un" }, "à unidade"), h("option", { value: "m2" }, "em m²"), h("option", { value: "m" }, "em metros"), h("option", { value: "zona" }, "uma vez por zona")),
+          h("button", { style: bP, onClick: function() { acrescentar({ nova: true, nome: busca.trim(), unidade: juntar.un }, z); } }, "Criar “" + busca.trim() + "”")),
+        h("button", { style: Object.assign({}, bL, { color: cinza }), onClick: function() { setJuntar(null); } }, "Fechar")),
+      h("div", { style: { display: "flex", gap: 30, flexWrap: "wrap", background: "#F7FAFF", borderRadius: 11, padding: "13px 15px", marginTop: 12 } },
+        numero("Cada visita", levMin(base), base > 0 ? levMin(base / 2) + " com duas pessoas" : ""),
+        max > base + 0.01 && numero("Dia mais pesado: " + LEV_DIAS_N[dMax - 1], levMin(max), levMin(max / 2) + " com duas pessoas"),
+        tz.extra > 0 && numero("Quinzenais e mensais", "+" + levMin(tz.extra), "só nas semanas em que calham"),
+        tz.fora > 0 && numero("Fora do plano", levMin(tz.fora), "se fosse contratado"),
+        tz.porContar > 0 && numero("Falta tempo ou dia", String(tz.porContar), "não entram na soma")));
+  }
+  function numero(l, v, s) { return h("div", { key: l }, h("div", { style: { fontSize: 12, color: cinza } }, l), h("div", { style: { fontSize: 19, fontWeight: 900, color: azul, margin: "2px 0" } }, v), s ? h("div", { style: { fontSize: 12, color: cinza } }, s) : null); }
+
+  var maxDia = Math.max.apply(null, [1].concat(dias.map(function(d) { return tot.dias[d]; })));
+  return h("div", { style: { position: "fixed", inset: 0, zIndex: 60, background: "#EEF3F9", overflowY: "auto", WebkitOverflowScrolling: "touch" } },
+    h("div", { style: { maxWidth: 1360, margin: "0 auto", padding: larg < 760 ? 10 : 16 } },
+      h("div", { style: Object.assign({}, caixa, { marginBottom: 12 }) },
+        h("div", { style: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" } },
+          h("button", { style: bS, onClick: function() { setDoc(null); setJuntar(null); } }, "‹ Voltar"),
+          h("div", { style: { fontSize: 18, fontWeight: 900, color: azul, flex: 1, minWidth: 120 } }, doc.lev.nome), estadoGravar()),
+        h("div", { style: { display: "flex", gap: 28, flexWrap: "wrap", marginTop: 14 } },
+          h("div", null, h("div", { style: rot }, "Dias em que lá vamos"), bolas(dias, null, diaCliente, "Dias em que lá vamos"), !dias.length && h("div", { style: { fontSize: 12.5, color: "#8A5A00", marginTop: 7 } }, "Começa por aqui: que dias?")),
+          dias.length > 0 && zonas.length > 0 && h("div", { style: { flex: 1, minWidth: 260 } }, h("div", { style: rot }, "Tempo do cliente todo, por dia (uma pessoa)"),
+            h("div", { style: { display: "flex", gap: 6, alignItems: "flex-end" } }, dias.map(function(d) { var t = tot.dias[d]; return h("div", { key: d, style: { flex: 1, maxWidth: 88, textAlign: "center" } }, h("div", { style: { fontSize: 12, fontWeight: 800, color: azul, whiteSpace: "nowrap" } }, levMin(t)), h("div", { style: { height: Math.max(3, 24 * t / maxDia), background: t === maxDia && t > 0 ? "#D97706" : "#7FA8D1", borderRadius: 4, margin: "3px 0" } }), h("div", { style: { fontSize: 11, color: cinza } }, LEV_DIAS_N[d - 1].slice(0, 3))); })),
+            (tot.porContar > 0 || tot.extra > 0) && h("div", { style: { fontSize: 12, color: cinza, marginTop: 6 } }, [tot.extra > 0 ? "mais " + levMin(tot.extra) + " de quinzenais e mensais" : null, tot.porContar > 0 ? tot.porContar + " por contar, fora desta soma" : null].filter(Boolean).join(" · "))))),
+      tabela ? h("div", { style: { display: "grid", gridTemplateColumns: "205px minmax(0,1fr)", gap: 12, alignItems: "start" } },
+        h("div", { style: Object.assign({}, caixa, { padding: 10 }) }, h("div", { style: Object.assign({}, rot, { padding: "4px 8px" }) }, "Zonas"),
+          zonas.map(function(x) { var s = x.id === zonaId; return h("button", { key: x.id, onClick: function() { setZonaId(x.id); setJuntar(null); }, style: { display: "block", width: "100%", textAlign: "left", border: "none", borderRadius: 9, padding: "11px 10px", background: s ? "#E3EEF9" : "transparent", cursor: "pointer", fontFamily: "inherit" } }, h("div", { style: { fontSize: 14, fontWeight: 800, color: azul } }, tipo(x.tipo_zona_id).nome), x.nome && h("div", { style: { fontSize: 12.5, color: cinza, marginTop: 2 } }, x.nome)); }),
+          maisZona({ width: "100%", marginTop: 8 })), z ? zonaAberta() : h("div", { style: Object.assign({}, caixa, { color: cinza, padding: 34, textAlign: "center" }) }, "Acrescenta a primeira zona, à esquerda.")) :
+      h("div", null,
+        h("div", { style: { display: "flex", gap: 7, overflowX: "auto", paddingBottom: 10 } }, zonas.map(function(x) { var s = x.id === zonaId; return h("button", { key: x.id, onClick: function() { setZonaId(x.id); setJuntar(null); }, style: Object.assign({}, bS, { flexShrink: 0 }, s ? { background: azul, color: "#fff", borderColor: azul } : {}) }, nomeZona(x)); }), maisZona({ flexShrink: 0 })),
+        z ? zonaAberta() : h("div", { style: Object.assign({}, caixa, { color: cinza, padding: 30, textAlign: "center" }) }, "Acrescenta a primeira zona, aqui em cima."))));
+}
+
 // Tabelas que NAO entram na copia de seguranca, de proposito. Nao e falha:
 // o que la esta nao vale nada passados minutos, e os cracha sao chaves da app
 // — descarrega-los seria por chaves a funcionar dentro de um ficheiro no
@@ -14745,6 +15330,7 @@ function Manager(props) {
     { k: "finance", l: "Financeiro" },
     { k: "fornecedores", l: "Fornecedores" },
     { k: "clients", l: "Clientes" },
+    { k: "levantamentos", l: "\uD83D\uDCCF Levantamentos" },
     { k: "pedidos", l: "Pedidos Extra" },
     { k: "avaliacoes", l: "Avalia\xE7\xF5es" },
     { k: "leads", l: "\u{1F3AF} Leads" },
@@ -15163,7 +15749,7 @@ function Manager(props) {
     return /* @__PURE__ */ React.createElement("div", { key: e.id, style: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #F1F5F9" } }, /* @__PURE__ */ React.createElement("div", { style: { width: 22, height: 22, borderRadius: "50%", background: i === 0 ? "#F59E0B" : i === 1 ? "#94A3B8" : "#CD7C54", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 11, flexShrink: 0 } }, i + 1), /* @__PURE__ */ React.createElement(Av, { init: e.av, size: 30, color: ["#2E6DA4", "#0F766E", "#7C3AED", "#C2410C"][i] || "#64748B" }), /* @__PURE__ */ React.createElement("div", { style: { flex: 1 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 600, color: "#334155" } }, e.name), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8" } }, e.role)), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } }, rankingModo === "mes" ? (rMes ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 4, justifyContent: "flex-end" } }, /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 900, fontSize: 15, color: "#2E6DA4" } }, rMes.media), /* @__PURE__ */ React.createElement("span", { style: { color: "#F59E0B" } }, "\u2605"), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8" } }, "(", rMes.count, ")")) : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#CBD5E1", fontWeight: 700 } }, "Sem avalia\xE7\xF5es este m\xEAs")) : (rHist != null ? /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 4, justifyContent: "flex-end" } }, /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 900, fontSize: 15, color: "#2E6DA4" } }, rHist), /* @__PURE__ */ React.createElement("span", { style: { color: "#F59E0B" } }, "\u2605")), /* @__PURE__ */ React.createElement("div", { style: { marginTop: 2 } }, /* @__PURE__ */ React.createElement(Stars, { r: rHist }))) : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#CBD5E1", fontWeight: 700 } }, "Sem avalia\xE7\xF5es"))));
   })))) : null, view === "quadro_op" ? /* @__PURE__ */ React.createElement(QuadroOperacional, null) : null, view === "notas_op" ? /* @__PURE__ */ React.createElement(NotasOperacionais, null) : null, view === "esquecimentos" ? /* @__PURE__ */ React.createElement(QuadroEsquecimentos, { gestor: gestor, mode: "full", onVoltar: function() { setView("home"); } }) : null, view === "finance" ? /* @__PURE__ */ React.createElement(Finance, null) : null, view === "routes" ? /* @__PURE__ */ React.createElement(Routes, null) : null, view === "clients" ? /* @__PURE__ */ React.createElement(Clients, { onIrParaFinance: function() { setView("finance"); } }) : null, view === "fornecedores" ? /* @__PURE__ */ React.createElement(Fornecedores, null) : null, view === "pedidos_colab" ? /* @__PURE__ */ React.createElement(PedidosColab, { onUpdate: function(n) {
     setPedidosColabPendentes(n);
-  } }) : null, view === "pedidos" ? /* @__PURE__ */ React.createElement(PedidosExtra, null) : null, view === "leads" ? /* @__PURE__ */ React.createElement(Leads, null) : null, view === "recrutamento" ? /* @__PURE__ */ React.createElement(Recrutamento, null) : null, view === "avaliacoes" ? /* @__PURE__ */ React.createElement(Avaliacoes, null) : null, view === "formacao" ? /* @__PURE__ */ React.createElement(Formacao, null) : null, view === "relatorio" ? /* @__PURE__ */ React.createElement(RelatorioMensal, null) : null, view === "gestores" ? /* @__PURE__ */ React.createElement(GestoresAdmin, null) : null, view === "armazem_qr" ? /* @__PURE__ */ React.createElement(QRArmazem, null) : null, view === "auditoria_qr" ? /* @__PURE__ */ React.createElement(AuditoriaQR, null) : null, view === "copia" ? /* @__PURE__ */ React.createElement(CopiaSeguranca, { gestor: gestor }) : null, view === "lalf" ? /* @__PURE__ */ React.createElement(LALFGestao, { nomeGestor: gestor ? (gestor.nome || gestor.name || "") : "" }) : null, view === "stock" ? /* @__PURE__ */ React.createElement(Stock, { onIrParaFornecedores: function() { setView("fornecedores"); } }) : null, view === "employees" ? /* @__PURE__ */ React.createElement(Employees, { onIrCategorias: function() { setView("categorias"); } }) : null, view === "categorias" ? /* @__PURE__ */ React.createElement(GestaoCategorias, { onBack: function() { setView("employees"); } }) : null));
+  } }) : null, view === "pedidos" ? /* @__PURE__ */ React.createElement(PedidosExtra, null) : null, view === "leads" ? /* @__PURE__ */ React.createElement(Leads, null) : null, view === "recrutamento" ? /* @__PURE__ */ React.createElement(Recrutamento, null) : null, view === "avaliacoes" ? /* @__PURE__ */ React.createElement(Avaliacoes, null) : null, view === "formacao" ? /* @__PURE__ */ React.createElement(Formacao, null) : null, view === "relatorio" ? /* @__PURE__ */ React.createElement(RelatorioMensal, null) : null, view === "gestores" ? /* @__PURE__ */ React.createElement(GestoresAdmin, null) : null, view === "armazem_qr" ? /* @__PURE__ */ React.createElement(QRArmazem, null) : null, view === "auditoria_qr" ? /* @__PURE__ */ React.createElement(AuditoriaQR, null) : null, view === "copia" ? /* @__PURE__ */ React.createElement(CopiaSeguranca, { gestor: gestor }) : null, view === "levantamentos" ? /* @__PURE__ */ React.createElement(Levantamentos, null) : null, view === "lalf" ? /* @__PURE__ */ React.createElement(LALFGestao, { nomeGestor: gestor ? (gestor.nome || gestor.name || "") : "" }) : null, view === "stock" ? /* @__PURE__ */ React.createElement(Stock, { onIrParaFornecedores: function() { setView("fornecedores"); } }) : null, view === "employees" ? /* @__PURE__ */ React.createElement(Employees, { onIrCategorias: function() { setView("categorias"); } }) : null, view === "categorias" ? /* @__PURE__ */ React.createElement(GestaoCategorias, { onBack: function() { setView("employees"); } }) : null));
 }
 function EmpPedidos(props) {
   const empId = props.empId;
@@ -17432,8 +18018,18 @@ function PortalPlano(props) {
   }).filter(Boolean);
   var cumpridas = periodicas.length - periodicas.filter(function(i) { return !!phDevidaHoje(i, ultimaItem(i.id)); }).length;
 
+  // O contador contava o mes inteiro, com os servicos que ainda nao aconteceram
+  // la dentro — a meio de Dezembro lia-se "10 / 50", como se devessemos 40
+  // visitas ao cliente. Pior: a consulta nao tem limite superior, por isso os
+  // servicos ja agendados para Janeiro tambem entravam na conta do mes.
+  // Agora conta so o que ja era devido: os dias passados, mais os de hoje que
+  // ja fecharam. Um servico marcado para hoje a noite nao conta como falta as
+  // seis da tarde. (18/Dez/2026)
+  var hojeIsoPortal = localDateStr();
   var feitosMes = servicos.filter(function(s) { return s.check_out; }).length;
-  var previstosMes = servicos.length;
+  var previstosMes = servicos.filter(function(s) {
+    return s.date < hojeIsoPortal || (s.date === hojeIsoPortal && !!s.check_out);
+  }).length;
 
   // ── calendario do mes ──
   var diasFeitos = {};
@@ -17500,7 +18096,7 @@ function PortalPlano(props) {
             color: g.feito ? "#1F7A3D" : (g.futuro ? "#C3CFDB" : "#94A3B8") } }, String(g.d));
         })),
       React.createElement("div", { style: { display: "flex", gap: 7 } },
-        [[feitosMes + " / " + previstosMes, "visitas"], [cumpridas + " / " + periodicas.length, "periódicas"], [String(emAtraso.length), "em atraso"]].map(function(k) {
+        [[feitosMes + " / " + previstosMes, "visitas até hoje"], [cumpridas + " / " + periodicas.length, "periódicas"], [String(emAtraso.length), "em atraso"]].map(function(k) {
           return React.createElement("div", { key: k[1], style: { flex: 1, background: "#F4F8FB", borderRadius: 10, padding: "11px 6px", textAlign: "center" } },
             React.createElement("div", { style: { fontSize: 16, fontWeight: 800, color: "#1A3A5C" } }, k[0]),
             React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 2 } }, k[1]));
@@ -17510,7 +18106,8 @@ function PortalPlano(props) {
       React.createElement("div", { style: { fontSize: 13, color: "#8A6A2F", lineHeight: 1.6 } },
         React.createElement("b", null, emAtraso.length === 1 ? "Uma tarefa está em atraso" : (emAtraso.length + " tarefas estão em atraso"), ". "),
         "Fica" + (emAtraso.length === 1 ? "" : "m") + " para a próxima visita: ",
-        emAtraso.slice(0, 4).map(function(i) { return i.tarefa; }).join("; ") + ".")) : null,
+        emAtraso.slice(0, 4).map(function(i) { return (i.zona ? i.zona + " · " : "") + i.tarefa; }).join("; ")
+          + (emAtraso.length > 4 ? "; e mais " + (emAtraso.length - 4) + "." : "."))) : null,
 
     React.createElement("div", { style: cartao },
       React.createElement("div", { style: tituloSec }, "ZONAS FEITAS"),
