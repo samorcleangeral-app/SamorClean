@@ -1106,13 +1106,12 @@ async function construirMapaMes(soContrato, ym) {
     var i = a.data_inicio < ini ? ini : a.data_inicio, f = (a.data_fim || a.data_inicio) > fim ? fim : (a.data_fim || a.data_inicio);
     if (a.parcial && a.hora_inicio && a.hora_fim) {
       var mn = Math.round(horasReais(a.hora_inicio, a.hora_fim) * 60);
-      return { i: i, f: f, min: mn, n: 0, txt: String(a.hora_inicio).slice(0, 5) + "\u2013" + String(a.hora_fim).slice(0, 5) + " \xB7 " + hm(mn) };
+      return { i: i, f: f, min: mn, n: 0, h: String(a.hora_inicio).slice(0, 5) + "\u2013" + String(a.hora_fim).slice(0, 5) };
     }
     var seg = 0, ut = 0, d = new Date(i + "T12:00:00"), e = new Date(f + "T12:00:00");
     while (d <= e) { seg++; if (d.getDay() !== 0 && d.getDay() !== 6 && !isFeriado(localDateStr(d))) ut++; d.setDate(d.getDate() + 1); }
-    if (t.indexOf("baixa") !== -1) return { i: i, f: f, min: 0, n: seg, txt: dias(seg, "seguidos") };
-    if (seg === 1) return { i: i, f: f, min: 0, n: 1, txt: "dia inteiro" };
-    return { i: i, f: f, min: 0, n: ut, txt: dias(ut, "\xFAteis") };
+    var bx = t.indexOf("baixa") !== -1;   // a baixa conta dias de calendario; o resto, dias uteis
+    return { i: i, f: f, min: 0, n: bx ? seg : seg === 1 ? 1 : ut, baixa: bx };
   }
   var linhas = [], porClassificar = 0, semNota = 0, detalhe = [];
   emps.forEach(function(e) {
@@ -1124,16 +1123,32 @@ async function construirMapaMes(soContrato, ym) {
     if (!emCurso && !trabalhou && !minhas.length) return;                     // ainda nao estava ca
     var rv = !!ficha && ficha.tipo_contrato === "Recibo Verde";
     if (soContrato && rv) return;
+    // Por tipo: os dias e o total. Dias inteiros seguidos do mesmo tipo juntam-se num so.
     var res = {}, ordem = [];
     minhas.forEach(function(a) {
-      var m = medir(a), t = (a.tipo || "Aus\xEAncia"), k = t.toLowerCase().indexOf("falta") !== -1 ? "Faltas" : t;
-      if (!res[k]) { res[k] = { n: 0, min: 0 }; ordem.push(k); }
-      res[k].n += m.n; res[k].min += m.min;
-      var aberta = t === "Falta" && !rv;
-      if (aberta) porClassificar++;
-      detalhe.push({ i: m.i, nome: e.name, h: "<tr><td>" + (m.i === m.f ? curto(m.i) : m.i.slice(0, 7) === m.f.slice(0, 7) ? parseInt(m.i.slice(8), 10) + " a " + curto(m.f) : curto(m.i) + " a " + curto(m.f)) + "</td><td><b>" + esc(e.name) + "</b></td><td>" + (aberta ? '<span class="w">Falta por classificar</span>' : esc(t)) + '</td><td class="r">' + esc(m.txt) + "</td></tr>" });
+      var m = medir(a), t = (a.tipo || "Aus\xEAncia");
+      if (t === "Falta" && !rv) { t = "Falta por classificar"; porClassificar++; }
+      if (!res[t]) { res[t] = { n: 0, min: 0, l: [] }; ordem.push(t); }
+      var g = res[t], u = g.l[g.l.length - 1];
+      g.n += m.n; g.min += m.min; g.baixa = m.baixa;
+      if (u && !u.min && !m.min) {
+        var seguinte = new Date(u.f + "T12:00:00"); seguinte.setDate(seguinte.getDate() + 1);
+        if (localDateStr(seguinte) === m.i) { u.f = m.f; u.n += m.n; return; }
+      }
+      g.l.push({ i: m.i, f: m.f, n: m.n, min: m.min, h: m.h });
     });
-    var aus = ordem.map(function(k) { return esc(k) + ": " + [res[k].n ? dias(res[k].n) : null, res[k].min ? hm(res[k].min) : null].filter(Boolean).join(" e "); }).join("<br>") || "Sem aus\xEAncias";
+    function total(g) { return [g.n ? dias(g.n, g.baixa ? "seguidos" : "") : null, g.min ? hm(g.min) : null].filter(Boolean).join(" e "); }
+    function plural(t, g) { return (g.l.length > 1 || g.n > 1) && t.indexOf("Falta") === 0 ? t.replace("Falta", "Faltas").replace("ificada", "ificadas") : t; }
+    ordem.sort();
+    var aus = ordem.map(function(t) { return esc(plural(t, res[t])) + ": " + total(res[t]); }).join("<br>") || "Sem aus\xEAncias";
+    if (ordem.length) detalhe.push({ rv: rv, h: ordem.map(function(t, k) {
+      var g = res[t];
+      return '<tr' + (k ? "" : ' class="p"') + ">" + (k ? "" : '<td rowspan="' + ordem.length + '"><b>' + esc(e.name) + "</b></td>") + "<td>" + (t === "Falta por classificar" ? '<span class="w">' + t + "</span>" : esc(t)) + '</td><td class="ds">'
+        + g.l.map(function(x) {
+            var q = x.i === x.f ? curto(x.i) : x.i.slice(0, 7) === x.f.slice(0, 7) ? parseInt(x.i.slice(8), 10) + " a " + curto(x.f) : curto(x.i) + " a " + curto(x.f);
+            return "<div><span>" + q + "</span><span>" + (x.h || (x.i === x.f ? "dia inteiro" : dias(x.n, g.baixa ? "seguidos" : "\xFAteis"))) + "</span><span>" + (x.min ? hm(x.min) : "") + "</span></div>";
+          }).join("") + '</td><td class="r tt">' + total(g) + "</td></tr>";
+    }).join("") });
     var dp = calcDadosProdColab(e, { avaliacoes: r[5], avaliacoesMensais: r[7], svcDatas: datas, picagensArm: r[8], monthJobs: jobs, mesYM: ym, anuladosArm: anA });
     var c = calcCustoColaboradorMes(e, rh, r[2], jobs, refDate, {}, override, dp, anS, tol);
     var p = calcPremioProdutividade(dp.avsClientes, dp.notaMensal), nA = dp.avsClientes.length;
@@ -1146,20 +1161,19 @@ async function construirMapaMes(soContrato, ym) {
   });
   function grupo(t, rv) { var g = linhas.filter(function(l) { return l.rv === rv; }); return g.length ? '<tr class="g"><td colspan="6">' + t + "</td></tr>" + g.map(function(l) { return l.h; }).join("") : ""; }
   var tp = linhas.reduce(function(s, l) { return s + l.prod; }, 0), ta = linhas.reduce(function(s, l) { return s + l.assid; }, 0);
-  detalhe.sort(function(a, b) { return a.i < b.i ? -1 : a.i > b.i ? 1 : a.nome.localeCompare(b.nome); });
   var mesLbl = refDate.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }); mesLbl = mesLbl.charAt(0).toUpperCase() + mesLbl.slice(1);
   var falta = [porClassificar ? porClassificar + (porClassificar === 1 ? " falta" : " faltas") + " por classificar como justificada ou injustificada" : null, semNota ? semNota + (semNota === 1 ? " pessoa sem avalia\xE7\xE3o do m\xEAs" : " pessoas sem avalia\xE7\xE3o do m\xEAs") : null].filter(Boolean).join(" \xB7 ");
   var css = '@page{size:A4;margin:13mm 12mm 15mm;@bottom-left{content:"SamorClean by Fragancelines, Lda \xB7 NIF 516814281";font:7.5pt Arial,sans-serif;color:#64748B}@bottom-right{content:"P\xE1gina " counter(page) " de " counter(pages);font:7.5pt Arial,sans-serif;color:#64748B}}'
     + "*{box-sizing:border-box;margin:0;padding:0}body{font:10.5px/1.45 Arial,Helvetica,sans-serif;color:#1C2B3F;-webkit-print-color-adjust:exact;print-color-adjust:exact}i{font-style:normal}"
     + ".top{display:flex;justify-content:space-between;border-bottom:2px solid #143055;padding-bottom:9px;margin-bottom:16px}.lg{font-size:18px;font-weight:700;color:#143055}.lg span{color:#2E6DA4}.ti{text-align:right;color:#5D7086}h1{font-size:22px;color:#143055}.sub{font-size:12px;color:#5D7086;margin:3px 0 16px}h2{font-size:14px;color:#143055;margin:22px 0 8px;break-after:avoid}"
     + "table{width:100%;border-collapse:collapse}tr{break-inside:avoid}th{text-align:left;font-size:9px;color:#143055;border-bottom:1.5px solid #143055;padding:0 8px 5px 0;vertical-align:bottom}td{padding:8px 8px 8px 0;border-bottom:1px solid #E6EDF4;vertical-align:top}td b{color:#143055}td i{display:block;font-size:9px;color:#5D7086}.r{text-align:right}.tt{font-weight:700;color:#143055;font-size:12px}"
-    + ".g td{background:#F4F8FB;font-weight:700;color:#143055;padding:6px 8px;border:0}.tot td{border-top:1.5px solid #143055;border-bottom:0;font-weight:700;color:#143055;font-size:12px}.w{background:#FFF0D6;color:#7A4A06;border-radius:4px;padding:1px 6px;font-weight:700;font-size:9.5px}.d td{padding:5px 8px 5px 0}.av{background:#F4F8FB;border-radius:7px;padding:10px 12px;margin-top:18px;color:#3C5068;line-height:1.6;break-inside:avoid}";
+    + ".g td{background:#F4F8FB;font-weight:700;color:#143055;padding:6px 8px;border:0}.tot td{border-top:1.5px solid #143055;border-bottom:0;font-weight:700;color:#143055;font-size:12px}.w{background:#FFF0D6;color:#7A4A06;border-radius:4px;padding:1px 6px;font-weight:700;font-size:9.5px}.d tbody{break-inside:avoid}.d td{padding:7px 8px 7px 0}.d .p td{border-top:1.2px solid #B9C8D8}.d .tt{font-size:10.5px}.ds div{display:grid;grid-template-columns:78px 88px 1fr;line-height:1.65}.ds span:last-child{color:#5D7086}.av{background:#F4F8FB;border-radius:7px;padding:10px 12px;margin-top:18px;color:#3C5068;line-height:1.6;break-inside:avoid}";
   return '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Mapa do m\xEAs \u2014 ' + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
     + '<div class="top"><div class="lg">Samor<span>Clean</span></div><div class="ti">Emitido a ' + new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }) + (emCurso ? "<br>M\xEAs em curso: valores provis\xF3rios" : "") + "</div></div>"
     + "<h1>Mapa do m\xEAs para a contabilidade</h1><div class=\"sub\">" + esc(mesLbl) + " \xB7 " + (soContrato ? "colaboradores a contrato" : "todos os colaboradores") + "</div>"
     + (linhas.length ? '<table><tr><th>Colaborador</th><th>Aus\xEAncias</th><th>Avalia\xE7\xE3o</th><th class="r">Pr\xE9mio de<br>produtividade</th><th class="r">Pr\xE9mio de<br>assiduidade</th><th class="r">Total de<br>pr\xE9mios</th></tr>'
       + grupo("A contrato", false) + grupo("Recibo verde", true) + '<tr class="tot"><td colspan="3">Total de pr\xE9mios a processar</td><td class="r">' + eur(tp) + '</td><td class="r">' + eur(ta) + '</td><td class="r">' + eur(tp + ta) + "</td></tr></table>" : "<p>Sem colaboradores neste m\xEAs.</p>")
-    + (detalhe.length ? "<h2>Aus\xEAncias do m\xEAs, dia a dia</h2><table class=\"d\"><tr><th>Dia</th><th>Colaborador</th><th>Tipo</th><th class=\"r\">Dura\xE7\xE3o</th></tr>" + detalhe.map(function(d) { return d.h; }).join("") + "</table>" : "")
+    + (detalhe.length ? '<h2>Aus\xEAncias do m\xEAs, por pessoa</h2><table class="d"><tr><th style="width:23%">Colaborador</th><th style="width:22%">Tipo</th><th>Dias</th><th class="r" style="width:19%">Total</th></tr>' + detalhe.filter(function(d) { return !d.rv; }).concat(detalhe.filter(function(d) { return d.rv; })).map(function(d) { return "<tbody>" + d.h + "</tbody>"; }).join("") + "</table>" : "")
     + (falta ? '<div class="av"><b>Por resolver antes de fechar o m\xEAs:</b> ' + falta + ".</div>" : "")
     + "<scr" + "ipt>window.onload=function(){window.print();}</scr" + "ipt></body></html>";
 }
