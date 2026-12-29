@@ -6166,13 +6166,15 @@ async function phDossieMes(cliente, mes, emps) {
     pedir("plano_higienizacao", "?select=*&client_id=eq." + cid + "&order=ordem,tarefa"),
     pedir("funcionarios", "?select=id,name")
   ]);
+  var F = phFundir(r[1], r[2]); r[1] = F.zonas; r[2] = F.itens;
   // A visita de hoje que ainda nao comecou nao e uma falta.
   var servicos = (r[0] || []).filter(function(s) { return s.status !== "cancelado" && (s.date < hojeIso || !!s.check_in); });
   if (!servicos.length) { window.alert("Não há visitas registadas neste mês para este cliente."); return; }
   // Vale o plano que esteve em vigor no periodo, e nao so o de hoje.
   function emVigor(x) {
     if (x.desde && String(x.desde).slice(0, 10) > fim) return false;
-    return x.ativo !== false || (!!x.ate && String(x.ate).slice(0, 10) >= ini);
+    if (x.ativo !== false) return !x.ate || String(x.ate).slice(0, 10) > ini;
+    return !!x.ate && String(x.ate).slice(0, 10) >= ini;
   }
   var vistas = {};
   var zonas = (r[1] || []).filter(emVigor).sort(function(a, b) { return (a.ativo === false ? 1 : 0) - (b.ativo === false ? 1 : 0); })
@@ -6192,6 +6194,8 @@ async function phDossieMes(cliente, mes, emps) {
     ]);
     marcas = marcas.concat(rr[0] || []); ajustes = ajustes.concat(rr[1] || []); resol = resol.concat(rr[2] || []);
   }
+  marcas.forEach(function(x) { x.zona = F.zona(x.zona); if (x.plano_item_id) x.plano_item_id = F.item(x.plano_item_id); });
+  ajustes.concat(resol).forEach(function(x) { x.zona = F.zona(x.zona); });
 
   // ── o que aconteceu em cada visita ──
   var itemPorId = {}; itens.forEach(function(i) { itemPorId[i.id] = i; });
@@ -6221,11 +6225,11 @@ async function phDossieMes(cliente, mes, emps) {
     v.porTarefa = fz.length > 0 && com * 2 >= fz.length;
   });
   function prevista(z, iso) {      // true, false, ou null quando o plano nao diz o dia
-    var wd = new Date(iso + "T12:00:00").getDay();
-    if (!z.dias || z.dias === "todas") return true;
-    if (z.dias === "seg_sex") return wd >= 1 && wd <= 5;
-    if (z.dias === "fim_semana") return wd === 0 || wd === 6;
-    return null;
+    var ve = z.versoes ? phVigor(z.versoes, iso)[0] : z;       // a versao que valia nesse dia
+    if (!ve) return false;
+    if (!phTemDias(ve) || phNoDia(ve, iso)) return phNoDia(ve, iso);
+    // dia trocado: se nenhuma zona era para esse dia, a visita era para todas
+    return !(r[1] || []).some(function(o) { var w = o.versoes ? phVigor(o.versoes, iso)[0] : o; return w && phNoDia(w, iso) === true; }) && (r[0] || []).some(function(s) { return s.date === iso; });
   }
   function tardio(v, iso) { return !!iso && v.fim != null && new Date(iso).getTime() > v.fim + PH_GRACA_MIN * 60000; }
   function tempoDe(v, z) {
@@ -6321,7 +6325,7 @@ async function phDossieMes(cliente, mes, emps) {
         var v = l.v;
         h += "<tr><td><b>" + diaLbl(l.s.date) + "</b></td>";
         if (!l.f && !l.a) { h += '<td class="sr" colspan="' + (temPer ? 4 : 3) + '">' + esc(semRegisto(v)) + "</td></tr>"; return; }
-        var meus = ro.filter(function(i) { return !(i.desde && String(i.desde).slice(0, 10) > l.s.date) && !(i.ativo === false && i.ate && String(i.ate).slice(0, 10) <= l.s.date); });
+        var meus = ro.filter(function(i) { return !(i.desde && String(i.desde).slice(0, 10) > l.s.date) && !(i.ate && String(i.ate).slice(0, 10) <= l.s.date); });
         var nao = meus.filter(function(i) { return !v.itens[i.id]; }), txt;
         if (!v.porTarefa && nao.length === meus.length) {
           if (l.f && (!haZonaSo || l.s.date > haZonaSo)) haZonaSo = l.s.date;
@@ -6363,7 +6367,7 @@ async function phDossieMes(cliente, mes, emps) {
         else h += cols.map(function(i) {
           var m = v.itens[i.id];
           if (m) return "<td>" + esc(nome1(m.funcionario_id) || "—") + "</td>";
-          var fora = (i.desde && String(i.desde).slice(0, 10) > l.s.date) || (i.ativo === false && i.ate && String(i.ate).slice(0, 10) <= l.s.date);
+          var fora = (i.desde && String(i.desde).slice(0, 10) > l.s.date) || (i.ate && String(i.ate).slice(0, 10) <= l.s.date);
           return fora ? "<td></td>" : '<td class="nf">não feita</td>';
         }).join("");
         if (ult) h += '<td class="pp">' + pe.filter(function(i) { return v.itens[i.id]; }).map(function(i) {
@@ -6374,7 +6378,7 @@ async function phDossieMes(cliente, mes, emps) {
       return h + "</tbody></table>";
     }).join("");
     var c = conta[z.zona];
-    var inf = [String(PH_DIAS_LBL[z.dias] || z.dias || "").toLowerCase(), z.pavimento && z.pavimento !== "A confirmar" ? z.pavimento : null, comum.length ? "ao mesmo tempo que " + comum.join(", ") : null].filter(Boolean).join(" · ");
+    var inf = [String(phDiasTxt(z)).toLowerCase(), z.pavimento && z.pavimento !== "A confirmar" ? z.pavimento : null, comum.length ? "ao mesmo tempo que " + comum.join(", ") : null].filter(Boolean).join(" · ");
     return '<div class="zc"><div class="zh"><b>' + esc(z.zona) + "</b><span>" + esc(inf) + "</span><em" + (c.certo && c.n < c.p ? ' class="fa"' : "") + ">"
       + c.n + (c.certo ? " de " + c.p : "") + (c.n === 1 && !c.certo ? " visita" : " visitas") + "</em></div>"
       + (linhas.length ? (umaSo ? cartaoSo() : tabelas) : '<p class="sr">Sem registos neste período.</p>') + "</div>";
@@ -6461,13 +6465,20 @@ function VisitaDetalhe(props) {
     var cid = encodeURIComponent(cliente.id), sid = encodeURIComponent(v.id);
     function pedir(t, q) { return db.list(t, q).catch(function() { return []; }); }
     Promise.all([
-      pedir("plano_zonas", "?select=zona,minutos,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
-      pedir("plano_higienizacao", "?select=id,zona,tarefa,frequencia,ativo&client_id=eq." + cid + "&order=ordem,tarefa"),
+      pedir("plano_zonas", "?select=*&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
+      pedir("plano_higienizacao", "?select=*&client_id=eq." + cid + "&order=ordem,tarefa"),
       pedir("checklist_lalf_marcacoes", "?select=zona,passo,marcado_em,funcionario_id,plano_item_id&servico_id=eq." + sid + "&feito=is.true&order=marcado_em.asc"),
       pedir("plano_ajustes", "?select=zona,motivo,nota,funcionario_id&servico_id=eq." + sid),
       pedir("plano_resolucoes", "?select=zona,decisao,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc")
     ]).then(function(r) {
       if (!vivo) return;
+      var tem = {}, dv = phIso(v.date) || phHoje();
+      (r[2] || []).forEach(function(m) { if (m.plano_item_id) tem[m.plano_item_id] = true; if (m.zona) tem["z|" + m.zona] = true; });
+      var dodia = phZonasDoDia(r[0], dv, (v.team || []).length), nz = {};
+      dodia.forEach(function(z) { nz[z.zona] = true; });
+      r[0] = dodia.concat(phVigor(r[0], dv).filter(function(z) { return !nz[z.zona] && tem["z|" + z.zona]; }));
+      var naData = {}; phVigor(r[1], dv).forEach(function(i) { naData[i.id] = true; });
+      r[1] = (r[1] || []).filter(function(i) { return naData[i.id] || tem[i.id]; });
       setD({ zonas: r[0] || [], itens: r[1] || [], marcas: r[2] || [], ajustes: r[3] || [], resol: r[4] || [] });
     });
     return function() { vivo = false; };
@@ -6933,6 +6944,74 @@ function phHoje() {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
+// ── O PLANO COM DATAS ──
+// O plano vem do levantamento e cada alteracao vale a partir do dia seguinte:
+// "desde" e o primeiro dia em que a linha vale, "ate" o primeiro em que ja nao
+// vale. Um dia mostra so as linhas desse dia. (29/Dez/2026)
+function phIso(x) { return x ? String(x).slice(0, 10) : null; }
+function phWd(iso) { return new Date(iso + "T12:00:00").getDay() || 7; }
+function phMais(iso, n) { var d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localDateStr(d); }
+function phVigor(rows, iso) {
+  return (rows || []).filter(function(x) { return !(x.desde && phIso(x.desde) > iso) && !(x.ate && phIso(x.ate) <= iso); });
+}
+function phTemDias(z) { return Array.isArray(z.dias_semana) && z.dias_semana.length > 0; }
+function phNoDia(z, iso) {        // true, false, ou null quando o plano nao diz o dia
+  var wd = phWd(iso);
+  if (phTemDias(z)) return z.dias_semana.map(Number).indexOf(wd) >= 0;
+  if (!z.dias || z.dias === "todas") return true;
+  if (z.dias === "seg_sex") return wd <= 5;
+  if (z.dias === "fim_semana") return wd >= 6;
+  return null;
+}
+// As zonas de uma visita. Se a visita calhou num dia que nao estava previsto (um
+// feriado que se trocou), valem todas: uma checklist vazia nao serve a ninguem.
+// O tempo do levantamento e de UMA pessoa; com mais, reparte-se.
+function phZonasDoDia(zonas, iso, pessoas) {
+  var v = phVigor(zonas, iso), hoje = v.filter(function(z) { return !phTemDias(z) || phNoDia(z, iso); });
+  return (hoje.length ? hoje : v).map(function(z) {
+    return z.lev_zona_id && pessoas > 1 && z.minutos ? Object.assign({}, z, { minutos: Math.max(1, Math.round(z.minutos / pessoas)) }) : z;
+  });
+}
+function phNum(n) { return String(Math.round(Number(n) * 100) / 100).replace(".", ","); }
+function phTituloItem(i) {
+  if (i.quantidade == null || i.unidade !== "un") return i.tarefa;
+  var p = String(i.tarefa || "").split(" — ");
+  p[0] += " · " + phNum(i.quantidade);
+  return p.join(" — ");
+}
+function phMedida(i) { return i.quantidade != null && (i.unidade === "m2" || i.unidade === "m") ? phNum(i.quantidade) + (i.unidade === "m2" ? " m²" : " m") : null; }
+function phDiasTxt(z) {
+  if (!phTemDias(z)) return PH_DIAS_LBL[z.dias] || z.dias || "";
+  var d = z.dias_semana.map(Number);
+  return d.length === 7 ? "todos os dias" : d.map(function(x) { return ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"][x - 1]; }).join(", ");
+}
+// Junta as versoes da mesma zona e da mesma tarefa, para um mes com uma alteracao
+// a meio nao mostrar a mesma tarefa em duas colunas.
+function phFundir(zonas, itens) {
+  function juntar(rows, chave) {
+    var g = {}, out = [];
+    (rows || []).forEach(function(x) {
+      var k = chave(x);
+      if (!k) { out.push(x); return; }
+      if (x.ativo === false) return;
+      if (!g[k]) { g[k] = []; }
+      g[k].push(x);
+    });
+    Object.keys(g).forEach(function(k) {
+      var v = g[k].sort(function(a, b) { return String(a.desde) < String(b.desde) ? -1 : 1; });
+      out.push(Object.assign({}, v[v.length - 1], { desde: v[0].desde, versoes: v }));
+    });
+    return out;
+  }
+  var zs = juntar(zonas, function(z) { return z.lev_zona_id; }), nomes = {}, zmap = {}, imap = {};
+  zs.forEach(function(z) { nomes[z.zona] = true; });
+  zs.forEach(function(z) { (z.versoes || []).forEach(function(v) { if (v.zona !== z.zona && !nomes[v.zona]) zmap[v.zona] = z.zona; }); });
+  var is = juntar(itens, function(i) { return i.lev_elemento_id ? i.lev_elemento_id + "|" + (i.passo || "") : null; });
+  is.forEach(function(i) { (i.versoes || []).forEach(function(v) { imap[v.id] = i.id; }); });
+  return { zonas: zs.sort(function(a, b) { return (a.ordem || 0) - (b.ordem || 0); }), itens: is.map(function(i) { return zmap[i.zona] ? Object.assign({}, i, { zona: zmap[i.zona] }) : i; }).sort(function(a, b) { return (a.ordem || 0) - (b.ordem || 0); }),
+    zona: function(n) { return zmap[n] || n; }, item: function(id) { return imap[id] || id; } };
+}
+
 // A natureza de cada produto, tirada das fichas tecnicas da Higienete (10/Dez/2026).
 // Vive aqui porque e daqui que sai a regra de seguranca: a incompatibilidade escreve-se
 // uma vez por natureza, nao produto a produto.
@@ -7108,15 +7187,21 @@ function PlanoHigienizacao(props) {
   const [formZ, setFormZ] = useState(null);
   const [formT, setFormT] = useState(null);
   const [ocupado, setOcupado] = useState(false);
+  const [levDele, setLevDele] = useState(null);
+  const [aLevantar, setALevantar] = useState(false);
+  const [volta, setVolta] = useState(0);
 
   async function carregar() {
     setLoading(true);
+    var lv = await levLer("levantamento", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=no_plano_desde.desc.nullslast&limit=1");
+    setLevDele(lv && lv[0] ? lv[0] : null); setVolta(function(v) { return v + 1; });
     var r = await Promise.all([
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
       db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem,tarefa")
     ]);
-    setZonas(r[0] || []);
-    setItens(r[1] || []);
+    // Aqui edita-se so o plano antigo; o que vem do levantamento muda-se la.
+    setZonas(phVigor(r[0], phHoje()).filter(function(z) { return !z.lev_zona_id; }));
+    setItens(phVigor(r[1], phHoje()).filter(function(i) { return !i.lev_elemento_id; }));
     setLoading(false);
   }
   useEffect(function() { carregar(); }, [clientId]);
@@ -7191,31 +7276,17 @@ function PlanoHigienizacao(props) {
     if (tabela === "plano_zonas") setAberta(null);
     await carregar();
   }
-  // Primeira vez: aproveita as zonas que ja estao na ficha, em vez de as escrever de novo.
-  async function importarLegado() {
-    if (!zonasLegado.length) return;
-    if (!window.confirm("Trazer as " + zonasLegado.length + " zonas que já estão na ficha para o plano?")) return;
-    setOcupado(true);
-    for (var i = 0; i < zonasLegado.length; i++) {
-      await db.insert("plano_zonas", { client_id: clientId, zona: String(zonasLegado[i]), tipo: "outro", ordem: i + 1, dias: "todas" });
-    }
-    setOcupado(false);
-    await carregar();
-  }
-
+  if (aLevantar) return React.createElement(Levantamentos, { cliente: { id: clientId, name: clienteFicha.name || clienteFicha.cn || clientId }, aoSair: function() { setALevantar(false); carregar(); } });
   if (loading) return React.createElement("div", { style: Object.assign({}, cartao, { textAlign: "center", color: "#94A3B8", fontSize: 14 }) }, "A carregar o plano…");
+  if (levDele && levDele.no_plano_desde) return React.createElement(PlanoDoLevantamento, { key: levDele.id, lev: levDele, volta: volta, aoAlterar: function() { setALevantar(true); } });
 
   // ── vazio ──
   if (!zonas.length && !formZ) {
     return React.createElement("div", { style: Object.assign({}, cartao, { textAlign: "center" }) },
       React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: "#1A3A5C", marginBottom: 6 } }, "Este cliente ainda não tem plano"),
       React.createElement("div", { style: { fontSize: 13.5, color: "#64748B", lineHeight: 1.6, marginBottom: 16 } },
-        "O plano diz que zonas tem a casa e, em cada uma, o que se faz e com que frequência. A equipa vê só o que hoje é devido."),
-      React.createElement("div", { style: { display: "flex", gap: 9, justifyContent: "center", flexWrap: "wrap" } },
-        React.createElement("button", { style: btnP, onClick: function() { setFormZ({ tipo: "outro", dias: "todas", ordem: 1 }); } }, "Criar a primeira zona"),
-        zonasLegado.length ? React.createElement("button", { style: btnS, onClick: importarLegado, disabled: ocupado },
-          "Trazer as " + zonasLegado.length + " zonas da ficha") : null)
-    );
+        levDele ? "Já tem um levantamento, mas ainda não o puseste no plano. Abre-o e carrega em «Pôr no plano»." : "O plano sai do levantamento: as zonas, o que há em cada uma e com que frequência se faz."),
+      React.createElement("button", { style: btnP, onClick: function() { setALevantar(true); } }, levDele ? "Abrir o levantamento" : "Fazer o levantamento"));
   }
 
   // ── formulario de zona ──
@@ -7309,6 +7380,9 @@ function PlanoHigienizacao(props) {
   });
 
   return React.createElement("div", null,
+    React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", background: "#FFF6E0", color: "#7A5200", borderRadius: 12, padding: "11px 14px", fontSize: 13, lineHeight: 1.5, marginBottom: 14 } },
+      React.createElement("span", { style: { flex: 1, minWidth: 200 } }, "Este é o plano antigo, feito à mão. Continua a valer até pores no plano o levantamento deste cliente."),
+      React.createElement("button", { style: Object.assign({}, btnS, { padding: "9px 13px", fontSize: 13 }), onClick: function() { setALevantar(true); } }, levDele ? "Abrir o levantamento" : "Fazer o levantamento")),
     fz, ft, resumo,
     React.createElement("div", null, lista),
     React.createElement("button", { style: Object.assign({}, btnP, { width: "100%", marginTop: 6 }), onClick: function() { setFormZ({ tipo: "outro", dias: "todas", ordem: zonas.length + 1 }); } }, "+ Zona"),
@@ -9144,14 +9218,14 @@ function QuadroOperacional() {
       db.list("servicos", "?select=*&" + (dataView === today ? phQueryDoisDias(dataView) : "date=eq." + dataView) + "&order=t1"),
       db.list("funcionarios", "?select=*&order=name"),
       db.list("notas_operacionais", "?select=*&order=created_at.desc"),
-      db.list("plano_zonas", "?select=client_id,zona,minutos&ativo=is.true&order=ordem")
+      db.list("plano_zonas", "?select=*&ativo=is.true&order=ordem&limit=20000")
     ]).then(function(r) {
       var empList = r[1] || [];
       var porCliente = {};
       (r[3] || []).forEach(function(z) {
         if (!z.client_id || !z.zona) return;
         if (!porCliente[z.client_id]) porCliente[z.client_id] = [];
-        porCliente[z.client_id].push({ zona: z.zona, minutos: z.minutos });
+        porCliente[z.client_id].push(z);
       });
       setZonasPorCliente(porCliente);
       var visiveis = dataView === today ? phFiltraAgora(r[0], dataView) : (r[0] || []);
@@ -9199,7 +9273,7 @@ function QuadroOperacional() {
 
   // O que mostrar por servico. Sem plano nao ha barra: o cliente diz o que e.
   function progressoDoJob(j, agoraMs) {
-    var zonas = zonasPorCliente[j.client_id] || [];
+    var zonas = phZonasDoDia(zonasPorCliente[j.client_id], phIso(j.date) || dataView, (j.team || []).length);
     if (zonas.length === 0) return { semPlano: true };
     var m = marcasPorServico[j.id] || { abr: {}, fec: {} };
     var feitas = zonas.filter(function(z) { return !!m.fec[z.zona]; }).length;
@@ -10672,7 +10746,348 @@ function LevNum(p) {
   });
 }
 
-function Levantamentos() {
+// ═══ O PLANO, COM A ESPINHA DO LEVANTAMENTO ═══
+// So se mexe no levantamento. Isto le as mesmas zonas, os mesmos elementos e os
+// mesmos tempos, para a ficha do cliente e para o papel que ele aprova. (29/Dez/2026)
+function levChao(x, tarefas) {
+  if (x.nome === "Chão") return true;
+  if (x.unidade !== "m2") return false;
+  var ts = tarefas.filter(function(t) { return t.elemento_id === x.id; });
+  return !ts.length || ts.some(function(t) { return (t.passos || []).some(function(p) { return p !== "limpar" && p !== "finalizar"; }); });
+}
+function levMetodo(e, tarefas) {
+  var ts = tarefas.filter(function(t) { return t.elemento_id === e.elemento_id && t.profundidade === e.profundidade; });
+  var exacta = ts.find(function(t) { return (t.material || null) === (e.material || null); });
+  if (exacta) return exacta;
+  return tarefas.some(function(t) { return t.elemento_id === e.elemento_id && t.material; }) ? null : (ts.find(function(t) { return !t.material; }) || null);
+}
+function levNomesZonas(zonas, nomeTipo) {
+  var visto = {}, out = {};
+  zonas.forEach(function(z) {
+    var base = nomeTipo(z.tipo_zona_id), n = String(z.nome || "").trim();
+    var r = !n ? base : (n.toLowerCase().indexOf(base.split(" ")[0].toLowerCase()) === 0 || / (ou|e) /.test(base)) ? n : base + " · " + n;
+    var k = r.toLowerCase(); visto[k] = (visto[k] || 0) + 1;
+    out[z.id] = visto[k] > 1 ? r + " " + visto[k] : r;
+  });
+  return out;
+}
+var LEV_FAZ = { "Lixos": "Despejar e trocar o saco", "Ambientador": "Perfumar", "Consumíveis": "Repor" };
+function levFrase(ps) { var t = ps.join(", ").replace(/, ([^,]*)$/, " e $1"); return t.charAt(0).toUpperCase() + t.slice(1); }
+function levModelo(d, cat) {
+  function x(id) { return cat.elementos.find(function(y) { return y.id === id; }) || { id: id, nome: "?", unidade: "un" }; }
+  var zs = d.zonas.filter(function(z) { return z.ativo !== false; }).sort(function(a, b) { return a.ordem - b.ordem; });
+  var comPlano = zs.filter(function(z) { return d.els.some(function(e) { return e.zona_id === z.id && e.ativo !== false && e.no_plano; }); });
+  var tipos = function(id) { return (cat.tipos.find(function(t) { return t.id === id; }) || { nome: "Zona" }).nome; };
+  var nomes = levNomesZonas(comPlano, tipos), dias = (d.lev.dias || []).slice().sort();
+  var lista = zs.map(function(z) {
+    var els = d.els.filter(function(e) { return e.zona_id === z.id && e.ativo !== false; }).sort(function(a, b) { return levVez(a, x(a.elemento_id).nome) - levVez(b, x(b.elemento_id).nome) || a.ordem - b.ordem || (a.profundidade === "fundo" ? 1 : -1); });
+    var linhas = els.map(function(e) {
+      var el = x(e.elemento_id), chao = levChao(el, cat.tarefas), m = levMetodo(e, cat.tarefas), r = levRitmo(e, chao);
+      var un = el.unidade === "m2" ? "m²" : el.unidade;
+      return {
+        id: e.id, nome: el.nome, fundo: e.profundidade === "fundo", material: e.material || null, no_plano: !!e.no_plano, motivo: e.motivo_fora || null,
+        metodo: [e.material, m && m.produto, m && m.pano ? "pano " + phPano(m.pano) : null].filter(Boolean).join(" · "),
+        qtd: el.unidade === "zona" ? "a zona" : e.quantidade == null ? "por contar" : (e.aproximada ? "± " : "") + phNum(e.quantidade) + " " + un,
+        qtdCliente: el.unidade === "zona" ? "toda a zona" : e.quantidade == null ? "—" : (e.aproximada ? "cerca de " : "") + phNum(e.quantidade) + (el.unidade === "un" ? "" : " " + un),
+        passos: chao ? (e.passos || []) : [], chao: chao,
+        ritmo: r == null ? "por definir" : levMin(r) + (un === "m²" ? " por 100 m²" : un === "m" ? " por 100 m" : un === "zona" ? " sempre" : " cada"),
+        faz: e.profundidade === "fundo" ? "Limpeza de fundo" : (e.passos || []).length ? levFrase(e.passos) : LEV_FAZ[el.nome] || "Limpar",
+        frequencia: e.frequencia, dia: (e.dias || [])[0] || null, tempo: levTempo(e, el.unidade, chao),
+        conta: { e: e, un: el.unidade, chao: chao }
+      };
+    });
+    var t = levTotais([{ dias: z.dias, els: linhas.map(function(l) { return l.conta; }) }], dias);
+    var visita = linhas.reduce(function(s, l) { return s + (l.no_plano && l.frequencia === "visita" ? (l.tempo || 0) : 0); }, 0);
+    return { id: z.id, nome: nomes[z.id] || z.nome || tipos(z.tipo_zona_id), base: tipos(z.tipo_zona_id), nomeProprio: z.nome, dias: z.dias, linhas: linhas, visita: visita, totais: t, noPlano: !!nomes[z.id] };
+  });
+  var tot = levTotais(lista.map(function(z) { return { dias: z.dias, els: z.linhas.map(function(l) { return l.conta; }) }; }), dias);
+  var max = 0, dMax = dias[0] || 1;
+  dias.forEach(function(k) { if (tot.dias[k] > max + 0.001) { max = tot.dias[k]; dMax = k; } });
+  // quinzenais e mensais, repartidas pelas visitas de um mes
+  var media = 0;
+  lista.forEach(function(z) { z.linhas.forEach(function(l) { if (l.no_plano && l.tempo && dias.length) media += l.tempo * (l.frequencia === "quinzenal" ? 26 : l.frequencia === "mensal" ? 12 : 0) / (52 * dias.length); }); });
+  return { lev: d.lev, dias: dias, zonas: lista, tot: tot, max: max, dMax: dMax, base: dias.length ? Math.min.apply(null, dias.map(function(k) { return tot.dias[k]; })) : 0, media: media };
+}
+async function levLerTudo(lev) {
+  var r = await Promise.all([
+    levLer("levantamento_zona", "?select=*&levantamento_id=eq." + lev.id + "&ativo=is.true&order=ordem"),
+    levLer("tipo_zona", "?select=*&order=ordem"), levLer("elemento", "?select=*&order=ordem"), levLer("elemento_tarefa", "?select=*&ativo=is.true")
+  ]);
+  if (r.some(function(x) { return !x; })) return null;
+  var es = r[0].length ? await levLer("levantamento_elemento", "?select=*&zona_id=in.(" + r[0].map(function(z) { return z.id; }).join(",") + ")&ativo=is.true&order=ordem") : [];
+  if (!es) return null;
+  return levModelo({ lev: lev, zonas: r[0], els: es }, { tipos: r[1], elementos: r[2], tarefas: r[3] });
+}
+function levDiaCurto(iso) { return parseInt(iso.slice(8), 10) + " " + ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"][parseInt(iso.slice(5, 7), 10) - 1] + (iso.slice(0, 4) === phHoje().slice(0, 4) ? "" : " " + iso.slice(0, 4)); }
+// A ordem do LALF: primeiro as superficies, depois aspirar, depois mopar ou lavar, e o
+// ambientador no fim. O levantamento lista pela ordem do catalogo; a equipa nao.
+function levVez(e, nome) { var p = e.passos || []; return nome === "Ambientador" ? 3 : p.indexOf("mopar") >= 0 || p.indexOf("lavar") >= 0 ? 2 : p.indexOf("aspirar") >= 0 ? 1 : 0; }
+
+// ── historico: o que mudou, e desde quando ──
+function levHistorico(zonas, itens, inicio) {
+  var ev = {}, FR = {}; LEV_FREQ.forEach(function(f) { FR[f[0]] = f[1].toLowerCase(); });
+  function por(dia, txt) { dia = phIso(dia); (ev[dia] = ev[dia] || []).push(txt); }
+  function grupos(rows, k) { var g = {}; rows.filter(function(x) { return x.ativo !== false; }).forEach(function(x) { var c = k(x); (g[c] = g[c] || []).push(x); }); return Object.keys(g).map(function(c) { return g[c].sort(function(a, b) { return String(a.desde) < String(b.desde) ? -1 : 1; }); }); }
+  var zEntrou = {}, zSaiu = {}, nInicio = 0;
+  grupos(zonas, function(z) { return z.lev_zona_id; }).forEach(function(v) {
+    v.forEach(function(z, i) {
+      var a = v[i - 1], seguida = a && phIso(a.ate) === phIso(z.desde);
+      if (!seguida) { if (phIso(z.desde) === inicio) nInicio++; else { por(z.desde, "Entrou a zona " + z.zona); } zEntrou[z.zona + "|" + phIso(z.desde)] = true; }
+      else {
+        if (a.zona !== z.zona) por(z.desde, a.zona + " passou a chamar-se " + z.zona);
+        if (JSON.stringify(a.dias_semana) !== JSON.stringify(z.dias_semana)) por(z.desde, z.zona + ": dias, de " + phDiasTxt(a) + " para " + phDiasTxt(z));
+      }
+      if (z.ate && !(v[i + 1] && phIso(v[i + 1].desde) === phIso(z.ate))) { por(z.ate, "Saiu a zona " + z.zona); zSaiu[z.zona + "|" + phIso(z.ate)] = true; }
+    });
+  });
+  function quando(i) { return FR[i.frequencia] + (i.dia_semana ? " à " + LEV_DIAS_N[i.dia_semana - 1] : ""); }
+  grupos(itens, function(i) { return i.lev_elemento_id + "|" + i.passo; }).forEach(function(v) {
+    v.forEach(function(i, k) {
+      var a = v[k - 1], seguida = a && phIso(a.ate) === phIso(i.desde), z = i.zona + ": ";
+      if (!seguida) { if (phIso(i.desde) !== inicio && !zEntrou[i.zona + "|" + phIso(i.desde)]) por(i.desde, z + "entrou " + phTituloItem(i) + ", " + quando(i)); }
+      else {
+        var m = [], n = function(x) { return x == null || x === "" ? "nada" : x; };
+        if (a.tarefa !== i.tarefa) m.push("passou a " + i.tarefa);
+        if (Number(a.quantidade) !== Number(i.quantidade)) m.push("de " + (a.quantidade == null ? "por contar" : phNum(a.quantidade)) + " para " + (i.quantidade == null ? "por contar" : phNum(i.quantidade)) + (i.unidade === "m2" ? " m²" : i.unidade === "m" ? " m" : ""));
+        if (quando(a) !== quando(i)) m.push("de " + quando(a) + " para " + quando(i));
+        [["produto", "produto"], ["dose", "dose"], ["pano", "pano"]].forEach(function(c) { if ((a[c[0]] || null) !== (i[c[0]] || null)) m.push(c[1] + ", de " + n(a[c[0]]) + " para " + n(i[c[0]])); });
+        if ((a.tempo_contacto_min || null) !== (i.tempo_contacto_min || null)) m.push("tempo a atuar, de " + (a.tempo_contacto_min || 0) + " para " + (i.tempo_contacto_min || 0) + " min");
+        if (!m.length && (a.nota || null) !== (i.nota || null)) m.push("mudou a nota");
+        if (m.length) por(i.desde, z + a.tarefa + ", " + m.join("; "));
+      }
+      if (i.ate && !(v[k + 1] && phIso(v[k + 1].desde) === phIso(i.ate)) && !zSaiu[i.zona + "|" + phIso(i.ate)]) por(i.ate, z + "saiu " + i.tarefa);
+    });
+  });
+  if (inicio) (ev[inicio] = ev[inicio] || []).unshift("Plano em vigor, com " + nInicio + (nInicio === 1 ? " zona" : " zonas"));
+  return Object.keys(ev).sort().reverse().map(function(k) { return [k, ev[k]]; });
+}
+
+// ── o papel que o cliente aprova ──
+function levHm(m) { m = Math.round(m); return m >= 60 ? Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0") : m + " min"; }
+function levListaDias(ds) { var n = ds.map(function(d) { return LEV_DIAS_N[d - 1]; }); return ds.length === 7 ? "todos os dias" : (ds[0] >= 6 ? "ao " : "à ") + n.join(", ").replace(/, ([^,]*)$/, " e $1"); }
+function levPapel(m, horas, morada) {
+  function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+  var H = Math.round(horas * 60), zs = m.zonas.filter(function(z) { return z.noPlano; }), nT = 0, iguais = true;
+  zs.forEach(function(z) { nT += z.linhas.filter(function(l) { return l.no_plano; }).length; if (JSON.stringify((z.dias || []).slice().sort()) !== JSON.stringify(m.dias)) iguais = false; });
+  var partes = zs.filter(function(z) { return !z.dias.length || z.dias.indexOf(m.dMax) >= 0; }).map(function(z) { return [z.nome, z.visita, ""]; });
+  var sem = [], tSem = 0;
+  zs.forEach(function(z) { z.linhas.forEach(function(l) { if (l.no_plano && l.frequencia === "semanal" && l.dia === m.dMax && l.tempo) { sem.push(l.nome.toLowerCase()); tSem += l.tempo; } }); });
+  if (tSem) partes.push(["Tarefas semanais " + levListaDias([m.dMax]) + ": " + sem.filter(function(n, i) { return sem.indexOf(n) === i; }).join(", "), tSem, "g"]);
+  if (m.media > 0.49) partes.push(["Tarefas quinzenais e mensais, em média por visita", m.media, "g"]);
+  // minutos inteiros que somam exactamente as horas propostas, e percentagens que somam 100
+  partes.forEach(function(p) { p[1] = Math.round(p[1]); });
+  var soma = partes.reduce(function(s, p) { return s + p[1]; }, 0);
+  if (H - soma > 0) partes.push(["Preparar e arrumar o material, e margem para imprevistos", H - soma, "g"]);
+  var pc = partes.map(function(p) { return Math.floor(p[1] * 100 / H); }), falta = 100 - pc.reduce(function(a, b) { return a + b; }, 0);
+  partes.map(function(p, i) { return [p[1] * 100 / H - pc[i], i]; }).sort(function(a, b) { return b[0] - a[0]; }).slice(0, falta).forEach(function(x) { pc[x[1]]++; });
+  var FQ = { visita: "Cada visita", semanal: "Semanal", quinzenal: "Quinzenal", mensal: "Mensal" };
+  var det = zs.map(function(z) {
+    var outros = JSON.stringify((z.dias || []).slice().sort()) !== JSON.stringify(m.dias) && z.dias.length;
+    return '<div class="zc"><div class="zh"><span>' + esc(z.nome) + (outros ? ' <small>' + esc(levListaDias(z.dias.slice().sort())) + "</small>" : "") + "</span><span>" + (z.visita ? levHm(z.visita) + " por visita" : "") + '</span></div><table><colgroup><col style="width:29%"><col style="width:15%"><col style="width:26%"><col style="width:20%"><col></colgroup><tr><th>O quê</th><th>Quantidade</th><th>O que fazemos</th><th>Quando</th><th class="r">Tempo</th></tr>'
+      + z.linhas.filter(function(l) { return l.no_plano; }).map(function(l) {
+        return "<tr><td><b>" + esc(l.nome) + "</b>" + (l.material && l.nome !== "Chão" ? " (" + esc(l.material.toLowerCase()) + ")" : "") + "</td><td>" + esc(l.qtdCliente) + "</td><td>" + esc(l.faz) + "</td><td>" + FQ[l.frequencia] + (l.frequencia === "semanal" && l.dia ? ", " + levListaDias([l.dia]) : "") + '</td><td class="r">' + (l.tempo == null ? "—" : l.tempo < 1 ? "menos de 1 min" : levHm(l.tempo)) + "</td></tr>";
+      }).join("") + "</table></div>";
+  }).join("");
+  var fora = [];
+  m.zonas.forEach(function(z) { z.linhas.forEach(function(l) { if (!l.no_plano) fora.push("<tr><td><b>" + esc(l.nome) + "</b></td><td>" + esc(l.qtdCliente) + "</td><td>" + esc(z.nome) + '</td><td class="r">' + (l.tempo ? "+" + levHm(l.tempo) : "a combinar") + "</td></tr>"); }); });
+  var ht = H % 60 ? levHm(H) : (H / 60) + (H === 60 ? " hora" : " horas");
+  return '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Plano de Higienização — ' + esc(m.lev.nome) + "</title><style>"
+    + '@page{size:A4;margin:14mm 14mm 15mm;@bottom-left{content:"SamorClean by Fragancelines, Lda · NIF 516814281";font:7.5pt Arial,sans-serif;color:#64748B}@bottom-right{content:"Página " counter(page) " de " counter(pages);font:7.5pt Arial,sans-serif;color:#64748B}}'
+    + "*{box-sizing:border-box;margin:0}body{font-family:Arial,Helvetica,sans-serif;color:#1C2B3F;font-size:10.5px;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}.top{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #143055;padding-bottom:10px}.lg{font-size:20px;font-weight:700;color:#143055}.lg span{color:#2E6DA4}.top div:last-child{text-align:right;color:#5D7086;font-size:10px}.top b{color:#143055;font-size:12.5px;display:block}h1{font-size:24px;line-height:1.2;color:#143055;margin:18px 0 3px}.s{color:#5D7086;font-size:11.5px}.in{margin:12px 0 14px;font-size:11.5px;max-width:165mm}.kp{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:18px}.kp div{background:#F3F7FB;border-radius:7px;padding:11px 13px;color:#5D7086;font-size:10px}.kp b{display:block;font-size:19px;color:#143055}h2{font-size:14px;color:#143055;margin:0 0 7px;break-after:avoid}table{width:100%;border-collapse:collapse}th{text-align:left;font-size:9.5px;color:#143055;border-bottom:1.5px solid #143055;padding:4px 6px 5px 0}td{font-size:11px;padding:5.5px 6px 5.5px 0;border-bottom:1px solid #E6EDF4;vertical-align:top}.r{text-align:right;padding-right:0;white-space:nowrap}td.r{font-weight:700;color:#143055}.g td{color:#5D7086}.tt td{font-weight:700;color:#143055;font-size:11.5px;border-bottom:0;border-top:1.5px solid #143055}.zc{break-inside:avoid;border:1px solid #CFDAE5;border-radius:7px;padding:10px 13px;margin-bottom:9px}.zh{display:flex;justify-content:space-between;font-size:13px;font-weight:700;color:#143055;margin-bottom:5px}.zh small{font-weight:400;color:#5D7086;font-size:10.5px}.zc tr:last-child td{border-bottom:0}.ap{break-inside:avoid;border:1.5px solid #143055;border-radius:8px;padding:13px 15px;margin-top:14px}.q{display:inline-block;width:12px;height:12px;border:1.4px solid #143055;border-radius:2px;margin-right:8px;vertical-align:-2px}.ln{border-bottom:1px solid #CBD5E1;height:20px}.as{display:grid;grid-template-columns:1.4fr 1.4fr .8fr;gap:18px;margin-top:34px}.as div{border-top:1px solid #64748B;padding-top:4px;color:#5D7086;font-size:9.5px}</style></head><body>"
+    + '<div class="top"><div class="lg">Samor<span>Clean</span></div><div><b>Plano de Higienização</b>Proposta para aprovação · ' + new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }) + "</div></div>"
+    + "<h1>" + esc(m.lev.nome) + '</h1><div class="s">' + (morada ? esc(morada) + " · " : "") + "visitas " + esc(levListaDias(m.dias)) + "</div>"
+    + '<p class="in">Este é o trabalho que propomos fazer nas suas instalações: o que limpamos em cada zona, com que frequência e o tempo que leva. Se quiser ajustar as horas, pode escolher aqui o que tirar ou acrescentar.</p>'
+    + '<div class="kp"><div><b>' + m.dias.length + (m.dias.length === 1 ? " visita" : " visitas") + "</b>por semana</div><div><b>" + ht + " de trabalho</b>por visita</div><div><b>" + zs.length + (zs.length === 1 ? " zona" : " zonas") + "</b>com " + nT + " tarefas no plano</div></div>"
+    + "<h2>" + (iguais ? "Para onde vai o tempo de cada visita" : "Para onde vai o tempo de uma visita " + levListaDias([m.dMax])) + '</h2><table style="margin-bottom:18px"><tr><th>Zona</th><th class="r">Tempo</th><th class="r" style="width:70px">Parte</th></tr>'
+    + partes.map(function(p, i) { return "<tr" + (p[2] ? ' class="g"' : "") + "><td>" + esc(p[0]) + '</td><td class="r">' + levHm(p[1]) + '</td><td class="r">' + pc[i] + "%</td></tr>"; }).join("")
+    + '<tr class="tt"><td>Total por visita</td><td class="r">' + levHm(H) + '</td><td class="r">100%</td></tr></table><h2>O que fazemos em cada zona</h2>' + det
+    + (fora.length ? '<div class="zc" style="background:#FAFBFC"><div class="zh"><span>Não está incluído</span></div><table><colgroup><col style="width:29%"><col style="width:15%"><col style="width:40%"><col></colgroup><tr><th>O quê</th><th>Quantidade</th><th>Onde</th><th class="r">Se quiser incluir</th></tr>' + fora.join("") + "</table></div>" : "")
+    + '<div class="ap"><h2>Aprovação do cliente</h2><div style="margin:8px 0"><span class="q"></span>Aprovo o plano tal como está.</div><div><span class="q"></span>Aprovo com estas alterações:</div><div class="ln"></div><div class="ln"></div><div class="as"><div>Nome e cargo</div><div>Assinatura</div><div>Data</div></div></div></body></html>';
+}
+function LevImprimir(p) {
+  var m = p.modelo, h = React.createElement, limpeza = Math.round(m.max) + Math.round(m.media);
+  const [horas, setHoras] = useState(m.lev.horas_propostas != null ? Number(m.lev.horas_propostas) : null);
+  const [ocupado, setOcupado] = useState(false);
+  var H = horas == null || isNaN(horas) ? null : Math.round(horas * 60), curto = H != null && H < limpeza;
+  async function imprimir() {
+    var w = window.open("", "_blank");
+    if (!w) { window.alert("O browser bloqueou a janela de impressão. Permite janelas para este site e tenta outra vez."); return; }
+    setOcupado(true);
+    var ok = await db.update("levantamento", m.lev.id, { horas_propostas: horas });
+    if (ok) p.aoGuardar(horas); else window.alert("O papel sai na mesma, mas não consegui guardar as horas propostas.");
+    var morada = "";
+    if (m.lev.client_id) { var c = await levLer("clientes", "?select=*&id=eq." + encodeURIComponent(m.lev.client_id)); if (c && c[0]) morada = c[0].address || c[0].addr || c[0].morada || ""; }
+    setOcupado(false);
+    w.document.write(levPapel(m, horas, morada)); w.document.close(); w.focus();
+    setTimeout(function() { try { w.print(); } catch (e) {} }, 400);
+    p.aoFechar();
+  }
+  return h("div", { onClick: p.aoFechar, style: { position: "fixed", inset: 0, background: "rgba(15,30,50,.45)", zIndex: 95, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 } },
+    h("div", { role: "dialog", "aria-label": "Imprimir o plano", onClick: function(e) { e.stopPropagation(); }, style: { background: "#fff", borderRadius: 16, padding: 22, width: 430, maxWidth: "100%", color: "#1A3A5C" } },
+      h("div", { style: { fontSize: 17, fontWeight: 900, marginBottom: 14 } }, "Imprimir o plano para o cliente"),
+      h("div", { style: { fontSize: 13, color: "#64748B", marginBottom: 6 } }, "Horas de trabalho a propor, por visita"),
+      h("div", { style: { display: "flex", alignItems: "center", gap: 8 } }, h(LevNum, { valor: horas, rotulo: "Horas a propor por visita", largura: 90, vazio: "ex.: 2", aoMudar: setHoras }), h("span", { style: { fontSize: 14 } }, "horas")),
+      h("div", { style: { background: curto ? "#FEF2F2" : "#F7FAFF", color: curto ? "#B42318" : "#475569", borderRadius: 10, padding: "11px 13px", fontSize: 13.5, lineHeight: 1.55, marginTop: 13 } },
+        "Limpeza no dia mais pesado: ", h("b", null, levHm(limpeza)), ". ",
+        H == null ? "O que puseres a mais aparece como preparar, arrumar e margem para imprevistos." : curto ? "Com " + levHm(H) + " não chega: sobe as horas ou tira tarefas do plano." : H === limpeza ? "Não fica margem nenhuma para preparar e arrumar." : "Ficam " + levHm(H - limpeza) + " para preparar, arrumar e imprevistos."),
+      m.tot.porContar > 0 && h("div", { style: { background: "#FFF6E0", color: "#8A5A00", borderRadius: 10, padding: "11px 13px", fontSize: 13.5, marginTop: 9 } }, (m.tot.porContar === 1 ? "Há 1 tarefa sem tempo" : "Há " + m.tot.porContar + " tarefas sem tempo") + " ou sem dia: não entram na conta."),
+      h("div", { style: { display: "flex", gap: 9, marginTop: 18 } },
+        h("button", { disabled: H == null || curto || !(H > 0) || ocupado, onClick: imprimir, style: { flex: 1, background: "#1A3A5C", color: "#fff", border: "none", borderRadius: 10, padding: 13, fontSize: 14.5, fontWeight: 800, fontFamily: "inherit", cursor: "pointer", opacity: H == null || curto || !(H > 0) || ocupado ? .4 : 1 } }, ocupado ? "A preparar…" : "Imprimir"),
+        h("button", { onClick: p.aoFechar, style: { background: "#fff", color: "#475569", border: "1px solid #CBD5E1", borderRadius: 10, padding: "13px 18px", fontSize: 14, fontWeight: 700, fontFamily: "inherit", cursor: "pointer" } }, "Cancelar"))));
+}
+
+// ── o plano na ficha do cliente ──
+function PlanoDoLevantamento(props) {
+  var h = React.createElement;
+  const [m, setM] = useState(null);
+  const [falhou, setFalhou] = useState(false);
+  const [hist, setHist] = useState([]);
+  const [zonaId, setZonaId] = useState(null);
+  const [tudo, setTudo] = useState(false);
+  const [papel, setPapel] = useState(false);
+  const [larg, setLarg] = useState(window.innerWidth || 1200);
+  var lev = props.lev, hoje = phHoje(), amanha = phMais(hoje, 1);
+  useEffect(function() { function r() { setLarg(window.innerWidth); } window.addEventListener("resize", r); return function() { window.removeEventListener("resize", r); }; }, []);
+  useEffect(function() {
+    var vivo = true;
+    Promise.all([levLerTudo(lev), levLer("plano_zonas", "?select=*&levantamento_id=eq." + lev.id), levLer("plano_higienizacao", "?select=*&levantamento_id=eq." + lev.id + "&limit=20000")]).then(function(r) {
+      if (!vivo) return;
+      if (!r[0] || !r[1] || !r[2]) { setFalhou(true); return; }
+      setM(r[0]); setHist(levHistorico(r[1], r[2], phIso(lev.no_plano_desde)));
+      var z0 = r[0].zonas.filter(function(z) { return z.noPlano; })[0]; setZonaId(function(a) { return a || (z0 && z0.id); });
+    });
+    return function() { vivo = false; };
+  }, [lev.id, props.volta]);
+  var azul = "#1A3A5C", cinza = "#64748B", caixa = { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 14, padding: larg < 700 ? 14 : 18, color: azul };
+  var bP = { background: azul, color: "#fff", border: "none", borderRadius: 10, padding: "11px 15px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" };
+  var bS = { background: "#fff", color: "#475569", border: "1px solid #CBD5E1", borderRadius: 10, padding: "10px 14px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
+  var k = { fontSize: 12, color: cinza, marginBottom: 5 }, td = { padding: "10px 6px", borderBottom: "1px solid #F1F5F9", fontSize: 13.5, verticalAlign: "top" };
+  function pil(t, c, f) { return h("span", { style: { fontSize: 12, fontWeight: 700, color: c, background: f, borderRadius: 8, padding: "6px 10px", whiteSpace: "nowrap" } }, t); }
+  function bolas(on) { return h("div", { style: { display: "flex", gap: 5 } }, LEV_DIAS.map(function(l, i) { var a = on.indexOf(i + 1) >= 0; return h("span", { key: i, title: LEV_DIAS_N[i] + (a ? "" : ": não"), style: { width: 30, height: 30, borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 800, background: a ? azul : "#F8FAFC", border: a ? "none" : "1px solid #E2EBF4", color: a ? "#fff" : "#C3CEDA" } }, l); })); }
+  function num(l, v, s) { return h("div", { key: l }, h("div", { style: { fontSize: 12, color: cinza } }, l), h("div", { style: { fontSize: 19, fontWeight: 900, margin: "2px 0" } }, v), s ? h("div", { style: { fontSize: 12, color: cinza } }, s) : null); }
+  if (falhou) return h("div", { style: Object.assign({}, caixa, { textAlign: "center", color: "#B42318", fontSize: 14 }) }, "Não consegui ler o plano. Vê a ligação e abre outra vez este separador.");
+  if (!m) return h("div", { style: Object.assign({}, caixa, { textAlign: "center", color: "#94A3B8", fontSize: 14 }) }, "A carregar o plano…");
+  var desde = phIso(lev.no_plano_desde), nAm = desde > hoje ? 0 : ((hist.filter(function(e) { return e[0] === amanha; })[0] || [0, []])[1]).length;
+  var z = m.zonas.filter(function(x) { return x.id === zonaId; })[0] || m.zonas[0], vis = tudo ? hist : hist.slice(0, 6);
+  var FQ = {}; LEV_FREQ.forEach(function(f) { FQ[f[0]] = f[1]; });
+  var zMax = z ? Math.max.apply(null, [0].concat(z.dias.map(function(d) { return z.totais.dias[d] || 0; }))) : 0, zD = z ? z.dias.filter(function(d) { return z.totais.dias[d] === zMax; })[0] : null;
+  return h("div", { style: caixa },
+    papel && h(LevImprimir, { modelo: m, aoFechar: function() { setPapel(false); }, aoGuardar: function(v) { m.lev.horas_propostas = v; } }),
+    h("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 16 } },
+      h("div", { style: { fontSize: 17, fontWeight: 900 } }, "Plano de higienização"),
+      desde > hoje ? pil("Entra em vigor a " + levDiaCurto(desde), "#8A5A00", "#FFF6E0") : pil("Em vigor desde " + levDiaCurto(desde), "#0F6E56", "#E8F5EF"),
+      nAm > 0 && pil(nAm === 1 ? "1 alteração, vale a partir de amanhã" : nAm + " alterações, valem a partir de amanhã", "#8A5A00", "#FFF6E0"),
+      h("div", { style: { marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap" } }, h("button", { style: bS, onClick: function() { setPapel(true); } }, "Imprimir plano"), h("button", { style: bP, onClick: props.aoAlterar }, "Alterar no levantamento"))),
+    h("div", { style: { display: "flex", gap: larg < 700 ? 18 : 36, flexWrap: "wrap", alignItems: "flex-end", paddingBottom: 16, borderBottom: "1px solid #EEF2F7", marginBottom: 16 } },
+      h("div", null, h("div", { style: k }, "Dias em que vamos"), bolas(m.dias)),
+      num("Cada visita", levMin(m.base)), m.max > m.base + 0.01 && num("Dia mais pesado: " + LEV_DIAS_N[m.dMax - 1], levMin(m.max)), num("Com duas pessoas", levMin(m.max / 2))),
+    h("div", { style: { display: "grid", gridTemplateColumns: larg < 900 ? "minmax(0,1fr)" : "200px minmax(0,1fr)", gap: 18 } },
+      h("div", { style: larg < 900 ? { display: "flex", gap: 7, overflowX: "auto", paddingBottom: 4 } : {} }, m.zonas.map(function(x) {
+        return h("button", { key: x.id, "aria-pressed": x === z, onClick: function() { setZonaId(x.id); }, style: { display: "block", width: larg < 900 ? "auto" : "100%", flexShrink: 0, textAlign: "left", border: "none", background: x === z ? "#E3EEF9" : "transparent", borderRadius: 11, padding: "11px 12px", cursor: "pointer", fontFamily: "inherit", color: azul, opacity: x.noPlano ? 1 : .55 } },
+          h("div", { style: { fontWeight: 800, fontSize: 14 } }, x.nome), h("div", { style: { fontSize: 12, color: cinza, marginTop: 3 } }, x.noPlano ? (x.visita ? levMin(x.visita) + " · " : "") + phDiasTxt({ dias_semana: x.dias, dias: "todas" }) : "fora do plano"));
+      })),
+      z && h("div", { style: { minWidth: 0 } },
+        h("div", { style: { display: "flex", gap: 30, flexWrap: "wrap", marginBottom: 10 } },
+          h("div", null, h("div", { style: k }, "Zona base"), h("div", { style: { fontWeight: 800, fontSize: 15.5 } }, z.base)),
+          z.nomeProprio && h("div", null, h("div", { style: k }, "Nome"), h("div", { style: { fontWeight: 800, fontSize: 15.5 } }, z.nomeProprio)),
+          h("div", null, h("div", { style: k }, "Dias desta zona"), bolas(z.dias))),
+        h("div", { style: { overflowX: "auto" } }, h("table", { style: { width: "100%", minWidth: 520, borderCollapse: "collapse" } },
+          h("thead", null, h("tr", null, ["Elemento", "Quantidade", "Quanto demora", "Frequência", "Tempo"].map(function(c, i) { return h("th", { key: c, style: { textAlign: i === 4 ? "right" : "left", fontSize: 12, color: cinza, fontWeight: 700, padding: "8px 6px", borderBottom: "1px solid #E2EBF4" } }, c); }))),
+          h("tbody", null, z.linhas.map(function(l) {
+            var c = l.no_plano ? {} : { color: "#8A98A8" };
+            return h("tr", { key: l.id },
+              h("td", { style: Object.assign({}, td, c) }, h("div", { style: { fontWeight: 800, fontSize: 14 } }, l.nome + (l.fundo ? " — limpeza de fundo" : "")), h("div", { style: { fontSize: 12, color: l.no_plano ? "#7C8DA3" : "#8A98A8", marginTop: 2 } }, l.no_plano ? l.metodo : "Fora do plano" + (l.motivo ? ": " + l.motivo.charAt(0).toLowerCase() + l.motivo.slice(1) : ""))),
+              h("td", { style: Object.assign({}, td, c) }, l.qtd),
+              h("td", { style: Object.assign({}, td, c) }, l.passos.length > 0 && h("div", { style: { display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 3 } }, l.passos.map(function(p) { return h("span", { key: p, style: { border: "1px solid #0F6E56", color: "#0F6E56", fontWeight: 700, fontSize: 12, borderRadius: 8, padding: "2px 8px" } }, levFrase([p])); })), l.ritmo),
+              h("td", { style: Object.assign({}, td, c) }, l.no_plano ? FQ[l.frequencia] + (l.frequencia !== "visita" && l.dia ? " · " + LEV_DIAS_N[l.dia - 1] : "") : "—"),
+              h("td", { style: Object.assign({}, td, c, { textAlign: "right", fontWeight: 800, whiteSpace: "nowrap" }) }, levMin(l.tempo)));
+          })))),
+        h("div", { style: { display: "flex", gap: 30, flexWrap: "wrap", background: "#F6F9FE", borderRadius: 12, padding: "13px 15px", marginTop: 13 } },
+          num("Cada visita", levMin(z.visita), z.visita ? levMin(z.visita / 2) + " com duas pessoas" : ""),
+          zMax > z.visita + 0.01 && num("Dia mais pesado: " + LEV_DIAS_N[zD - 1], levMin(zMax), levMin(zMax / 2) + " com duas pessoas"),
+          z.totais.extra > 0 && num("Quinzenais e mensais", "+" + levMin(z.totais.extra), "só nas semanas em que calham"),
+          z.totais.fora > 0 && num("Fora do plano", levMin(z.totais.fora), "se fosse contratado")))),
+    h("div", { style: { borderTop: "1px solid #EEF2F7", marginTop: 18, paddingTop: 14 } },
+      h("div", { style: { fontWeight: 900, fontSize: 14.5, marginBottom: 10 } }, "Histórico de alterações"),
+      vis.map(function(e) { return h("div", { key: e[0], style: { display: "grid", gridTemplateColumns: "110px minmax(0,1fr)", gap: 12, fontSize: 13.5, color: "#334155", marginBottom: 9 } }, h("span", { style: { color: e[0] > hoje ? "#8A5A00" : cinza, fontWeight: 600 } }, "desde " + levDiaCurto(e[0])), h("div", null, e[1].map(function(t, i) { return h("div", { key: i, style: { marginBottom: 3 } }, t); }))); }),
+      hist.length > 6 && h("button", { style: { background: "none", border: "none", color: "#185FA5", fontWeight: 800, fontSize: 13, cursor: "pointer", padding: "4px 0", fontFamily: "inherit" }, onClick: function() { setTudo(!tudo); } }, tudo ? "Mostrar menos" : "Ver tudo")));
+}
+
+// ── a barra do levantamento: a que ficha pertence e se ja esta no plano ──
+var PLANO_ERROS = {
+  "sem ficha de cliente": "Liga primeiro o levantamento à ficha do cliente.",
+  "ja ha outro levantamento no plano": "Este cliente já tem outro levantamento no plano. Só pode haver um por ficha.",
+  "nao ha nada para por no plano": "Ainda não há nada para pôr no plano. Acrescenta zonas e elementos.",
+  "ja esta no plano": "Este levantamento já está no plano."
+};
+function LevBarra(p) {
+  var h = React.createElement, lev = p.lev, hoje = phHoje(), amanha = phMais(hoje, 1), desde = phIso(lev.no_plano_desde);
+  const [aLigar, setALigar] = useState(null);
+  const [pedir, setPedir] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [n, setN] = useState(0);
+  const [antigo, setAntigo] = useState(false);
+  var porEnviar = Object.keys(levFila()).length;
+  useEffect(function() {
+    if (!desde || desde > hoje || porEnviar) return;
+    var vivo = true;
+    levLer("plano_higienizacao", "?select=lev_elemento_id,passo&levantamento_id=eq." + lev.id + "&ativo=is.true&or=(desde.eq." + amanha + ",ate.eq." + amanha + ")&limit=5000").then(function(r) {
+      if (!vivo || !r) return; var m = {}; r.forEach(function(x) { m[x.lev_elemento_id + "|" + x.passo] = 1; }); setN(Object.keys(m).length);
+    });
+    return function() { vivo = false; };
+  }, [desde, porEnviar, lev.atualizado_em]);
+  useEffect(function() {
+    if (!pedir || !lev.client_id) return;
+    levLer("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(lev.client_id) + "&ativo=is.true").then(function(r) { setAntigo((r || []).some(function(z) { return !z.lev_zona_id && !z.ate; })); });
+  }, [pedir, lev.client_id]);
+  async function chamar(fn, args) {
+    setOcupado(true);
+    await levEnviar();
+    if (Object.keys(levFila()).length) { setOcupado(false); window.alert("Ainda há alterações por guardar. Confirma a ligação, espera pelo «Guardado» e tenta outra vez."); return null; }
+    var r = await ckRpc(fn, args);
+    setOcupado(false);
+    if (!r.ok) { window.alert(PLANO_ERROS[r.msg] || (r.status === 404 ? "Falta correr o SQL do plano no Supabase." : "Não consegui. Vê a ligação e tenta outra vez.")); return null; }
+    return r.dados || {};
+  }
+  async function por(ja) {
+    var d = await chamar("plano_ativar", { p_lev: lev.id, p_hoje: ja });
+    setPedir(false);
+    if (d && d.desde) p.aoMudar({ no_plano_desde: d.desde });
+  }
+  async function tirar() {
+    if (!window.confirm(desde > hoje ? "Tirar do plano antes de entrar em vigor?\n\nFica tudo como estava." : "Tirar do plano?\n\nA partir de amanhã a equipa deixa de ter checklist neste cliente. O que já foi feito fica no histórico.")) return;
+    if (await chamar("plano_retirar", { p_lev: lev.id })) p.aoMudar({ no_plano_desde: null });
+  }
+  var bP = { background: "#1A3A5C", color: "#fff", border: "none", borderRadius: 10, padding: "11px 15px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", opacity: ocupado ? .5 : 1 };
+  var bS = { background: "#fff", color: "#475569", border: "1px solid #CBD5E1", borderRadius: 10, padding: "10px 14px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
+  var bL = { background: "transparent", border: "none", color: "#64748B", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: "10px 4px", fontFamily: "inherit" };
+  function pil(t, c, f) { return h("span", { style: { fontSize: 12, fontWeight: 700, color: c, background: f, borderRadius: 8, padding: "6px 10px" } }, t); }
+  var ocupadas = {}; (p.lista || []).forEach(function(l) { if (l.ativo !== false && l.client_id && l.id !== lev.id) ocupadas[l.client_id] = 1; });
+  var livres = (p.clientes || []).filter(function(c) { return !ocupadas[c.id] && (!(aLigar || "").trim() || levLimpo(c.name).indexOf(levLimpo(aLigar)) >= 0); }).slice(0, 8);
+  return h("div", { style: { borderTop: "1px solid #EEF2F7", marginTop: 14, paddingTop: 13 } },
+    h("div", { style: { display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" } },
+      h("span", { style: { fontSize: 13, color: "#64748B" } }, lev.client_id ? "Ficha " + lev.client_id : "Sem ficha de cliente"),
+      desde ? (desde > hoje ? pil("No plano a partir de amanhã", "#0F6E56", "#E8F5EF") : pil("No plano desde " + levDiaCurto(desde), "#0F6E56", "#E8F5EF")) : pil("Ainda não está no plano", "#8A5A00", "#FFF6E0"),
+      desde && desde <= hoje && n > 0 && pil(n === 1 ? "1 alteração, vale a partir de amanhã" : n + " alterações, valem a partir de amanhã", "#8A5A00", "#FFF6E0"),
+      h("div", { style: { marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
+        desde && h("button", { style: bL, disabled: ocupado, onClick: tirar }, "Tirar do plano"),
+        !desde && h("button", { style: bS, onClick: function() { setALigar(aLigar == null ? "" : null); setPedir(false); } }, lev.client_id ? "Ligar a outra ficha" : "Ligar à ficha"),
+        h("button", { style: bS, onClick: p.aoImprimir }, "Imprimir para o cliente"),
+        !desde && lev.client_id && h("button", { style: bP, disabled: ocupado, onClick: function() { setPedir(!pedir); setALigar(null); } }, "Pôr no plano"))),
+    aLigar != null && h("div", { style: { background: "#F7FAFF", border: "1px solid #DCE7F3", borderRadius: 12, padding: 13, marginTop: 12 } },
+      h("input", { autoFocus: true, value: aLigar, placeholder: "Procura o cliente", "aria-label": "Procurar a ficha do cliente", onChange: function(e) { setALigar(e.target.value); }, style: { width: "100%", padding: "11px 12px", border: "1px solid #CBD5E1", borderRadius: 9, fontSize: 16, fontFamily: "inherit", boxSizing: "border-box" } }),
+      h("div", { style: { display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 } }, livres.length ? livres.map(function(c) { return h("button", { key: c.id, style: bS, onClick: function() { p.aoLigar(c); setALigar(null); } }, c.name); }) : h("span", { style: { fontSize: 13.5, color: "#64748B" } }, "Não encontro. Cria primeiro a ficha em Clientes. Quem já tem levantamento não aparece."))),
+    pedir && h("div", { style: { background: "#F7FAFF", border: "1px solid #DCE7F3", borderRadius: 12, padding: 14, marginTop: 12, fontSize: 13.5, color: "#334155", lineHeight: 1.55 } },
+      "A equipa passa a ter esta checklist, e cada alteração que fizeres aqui vale a partir do dia seguinte.", antigo ? h("b", null, " O plano antigo deste cliente deixa de valer nesse dia.") : null,
+      p.porContar > 0 ? h("div", { style: { background: "#FFF6E0", color: "#7A5200", borderRadius: 9, padding: "9px 12px", marginTop: 10 } }, (p.porContar === 1 ? "Há 1 elemento por contar" : "Há " + p.porContar + " elementos por contar") + ". Se algum não existe no cliente, tira-o no × antes: senão aparece à equipa.") : null,
+      h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 11 } },
+        h("button", { style: bP, disabled: ocupado, onClick: function() { por(false); } }, "A partir de amanhã, " + levDiaCurto(amanha)),
+        h("button", { style: bS, disabled: ocupado, onClick: function() { por(true); } }, "Já hoje"),
+        h("button", { style: bL, onClick: function() { setPedir(false); } }, "Cancelar"))));
+}
+
+function Levantamentos(props) {
+  props = props || {};
   var h = React.createElement;
   const [larg, setLarg] = useState(window.innerWidth || 1200);
   const [, bater] = useState(0);
@@ -10684,6 +11099,7 @@ function Levantamentos() {
   const [clientes, setClientes] = useState([]);
   const [juntar, setJuntar] = useState(null);
   const [arquivados, setArquivados] = useState(false);
+  const [papel, setPapel] = useState(false);
 
   useEffect(function() {
     function r() { setLarg(window.innerWidth); }
@@ -10711,6 +11127,17 @@ function Levantamentos() {
     } else setCat({ falhou: true, tipos: [], elementos: [], ligacoes: [], tarefas: [] });
     var l = levJuntar("levantamento", r[0] || levLerLocal("sc_lev_lista", []));
     setLista(l); levPorLocal("sc_lev_lista", l);
+    // Aberto a partir da ficha do cliente: vai direito ao levantamento dele.
+    if (props.cliente) {
+      var dele = l.find(function(x) { return x.client_id === props.cliente.id && x.ativo !== false; });
+      if (dele) abrir(dele); else criarPara(props.cliente.name, props.cliente.id, l);
+    }
+  }
+  function criarPara(nome, cid, l0) {
+    var l = { id: levUuid(), client_id: cid || null, nome: nome.trim(), dias: [], nota: null, ativo: true, atualizado_em: new Date().toISOString() };
+    levGravar("levantamento", l); setNovo(null);
+    setLista([l].concat(l0)); levPorLocal("sc_lev_lista", [l].concat(l0));
+    var d = { lev: l, zonas: [], els: [] }; levPorLocal("sc_lev_doc_" + l.id, d); setDoc(d); setZonaId(null);
   }
   function mudarCat(c) { setCat(c); levPorLocal("sc_lev_cat", c); }
 
@@ -10913,7 +11340,7 @@ function Levantamentos() {
     return h("span", { role: "status", title: n ? n + " alterações por enviar" : "", style: { fontSize: 12, fontWeight: 700, color: e[1], background: e[2], borderRadius: 8, padding: "6px 10px" } }, e[0]);
   }
 
-  if (!lista || !cat) return h("div", { style: { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar…");
+  if (!lista || !cat || (props.cliente && !doc)) return h("div", { style: props.cliente ? { position: "fixed", inset: 0, zIndex: 60, background: "#EEF3F9", padding: 60, textAlign: "center", color: "#94A3B8" } : { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar…");
 
   // ═══ LISTA ═══
   if (!doc) {
@@ -10921,10 +11348,9 @@ function Levantamentos() {
     var sug = novo && novo.nome.trim() && !novo.client_id ? clientes.filter(function(c) { return levLimpo(c.name).indexOf(levLimpo(novo.nome)) >= 0; }).slice(0, 6) : [];
     var criar = function() {
       if (!novo.nome.trim()) return;
-      var l = { id: levUuid(), client_id: novo.client_id || null, nome: novo.nome.trim(), dias: [], nota: null, ativo: true, atualizado_em: new Date().toISOString() };
-      levGravar("levantamento", l); setNovo(null);
-      setLista([l].concat(lista)); levPorLocal("sc_lev_lista", [l].concat(lista));
-      var d = { lev: l, zonas: [], els: [] }; levPorLocal("sc_lev_doc_" + l.id, d); setDoc(d); setZonaId(null);
+      var ja = novo.client_id && lista.find(function(x) { return x.client_id === novo.client_id && x.ativo !== false; });
+      if (ja) { window.alert(novo.nome + " já tem um levantamento. Só há um por cliente: vou abrir esse."); setNovo(null); abrir(ja); return; }
+      criarPara(novo.nome, novo.client_id, lista);
     };
     return h("div", null,
       h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 16 } },
@@ -10943,9 +11369,10 @@ function Levantamentos() {
         return h("div", { key: l.id, style: Object.assign({}, caixa, { display: "flex", alignItems: "center", gap: 10, marginBottom: 9 }) },
           h("button", { onClick: function() { abrir(l); }, style: { flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: 0 } },
             h("div", { style: { fontSize: 15.5, fontWeight: 800, color: azul } }, l.nome),
-            h("div", { style: { fontSize: 12.5, color: cinza, marginTop: 3 } }, (l.dias || []).length + (l.dias && l.dias.length === 1 ? " dia" : " dias") + " por semana · " + (l.client_id ? "ficha " + l.client_id : "sem ficha de cliente"))),
+            h("div", { style: { fontSize: 12.5, color: cinza, marginTop: 3 } }, (l.dias || []).length + (l.dias && l.dias.length === 1 ? " dia" : " dias") + " por semana · " + (l.client_id ? "ficha " + l.client_id : "sem ficha de cliente") + (l.no_plano_desde ? " · no plano" : ""))),
           h("button", { style: bL, onClick: function() {
-            var a = l.ativo === false; if (!a && !window.confirm("Arquivar o levantamento de " + l.nome + "?\n\nNão se apaga: fica em “Ver arquivados”.")) return;
+            var a = l.ativo === false; if (!a && !window.confirm("Arquivar o levantamento de " + l.nome + "?\n\nNão se apaga: fica em “Ver arquivados”." + (l.no_plano_desde ? "\n\nATENÇÃO: está no plano. A partir de amanhã a equipa deixa de ter checklist neste cliente." : ""))) return;
+            if (a && l.client_id && lista.some(function(x) { return x.id !== l.id && x.client_id === l.client_id && x.ativo !== false; })) { window.alert("Este cliente já tem outro levantamento activo. Só pode haver um por ficha."); return; }
             var n = Object.assign({}, l, { ativo: a }); levGravar("levantamento", n); setLista(lista.map(function(x) { return x.id === l.id ? n : x; }));
           } }, l.ativo === false ? "Repor" : "Arquivar"));
       }),
@@ -11063,8 +11490,13 @@ function Levantamentos() {
     h("div", { style: { maxWidth: 1360, margin: "0 auto", padding: larg < 760 ? 10 : 16 } },
       h("div", { style: Object.assign({}, caixa, { marginBottom: 12 }) },
         h("div", { style: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" } },
-          h("button", { style: bS, onClick: function() { setDoc(null); setJuntar(null); } }, "‹ Voltar"),
+          h("button", { style: bS, onClick: async function() { if (props.aoSair) { await levEnviar(); props.aoSair(); return; } setDoc(null); setJuntar(null); } }, "‹ Voltar"),
           h("div", { style: { fontSize: 18, fontWeight: 900, color: azul, flex: 1, minWidth: 120 } }, doc.lev.nome), estadoGravar()),
+        h(LevBarra, { lev: doc.lev, porContar: zonas.reduce(function(s, z) { return s + elsDa(z).filter(function(e) { return e.no_plano && e.quantidade == null && el(e.elemento_id).unidade !== "zona"; }).length; }, 0), lista: lista, clientes: clientes, aoLigar: function(c) { mudarLev({ client_id: c.id }); }, aoMudar: mudarLev, aoImprimir: function() {
+          if (!dias.length || tot.porContar + Object.keys(tot.dias).reduce(function(s, k) { return s + tot.dias[k]; }, 0) + tot.extra === 0) { window.alert("Ainda não há nada para imprimir: faltam os dias, as zonas ou os elementos."); return; }
+          setPapel(true);
+        } }),
+        papel && h(LevImprimir, { modelo: levModelo(doc, cat), aoFechar: function() { setPapel(false); }, aoGuardar: function(v) { var dd = Object.assign({}, doc, { lev: Object.assign({}, doc.lev, { horas_propostas: v }) }); setDoc(dd); levPorLocal("sc_lev_doc_" + doc.lev.id, dd); } }),
         h("div", { style: { display: "flex", gap: 28, flexWrap: "wrap", marginTop: 14 } },
           h("div", null, h("div", { style: rot }, "Dias em que lá vamos"), bolas(dias, null, diaCliente, "Dias em que lá vamos"), !dias.length && h("div", { style: { fontSize: 12.5, color: "#8A5A00", marginTop: 7 } }, "Começa por aqui: que dias?")),
           dias.length > 0 && zonas.length > 0 && h("div", { style: { flex: 1, minWidth: 260 } }, h("div", { style: rot }, "Tempo do cliente todo, por dia (uma pessoa)"),
@@ -16272,7 +16704,7 @@ function Employee(props) {
     });
     Promise.all([
       db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null"),
-      db.list("plano_zonas", "?select=client_id,zona&ativo=is.true&order=ordem")
+      db.list("plano_zonas", "?select=*&ativo=is.true&order=ordem&limit=20000")
     ]).then(function(res) {
       var lalfMap = {};
       (res[0] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
@@ -16281,7 +16713,7 @@ function Employee(props) {
       // plano, o plano MANDA: substitui a lista antiga em vez de se somar a ela,
       // senao a valvula do checkout esperaria mais fechos do que ha zonas.
       var __comPlano = {};
-      (res[1] || []).forEach(function(z) {
+      phVigor(res[1], localDateStr()).forEach(function(z) {
         if (!__comPlano[z.client_id]) { lalfMap[z.client_id] = []; __comPlano[z.client_id] = true; }
         if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
       });
@@ -17251,8 +17683,17 @@ function phDias(desdeIso) {
   return Math.floor((Date.now() - t) / 86400000);
 }
 // Devolve: null quando nao ha nada a mostrar hoje, ou {atraso:bool, dias:n}.
-function phDevidaHoje(item, ultimaIso) {
+function phDevidaHoje(item, ultimaIso, dia) {
   if (!item || item.frequencia === "visita") return null;
+  // Do levantamento vem o dia da semana: aparece nesse dia, e se falhar fica em
+  // atraso ate ser feita. (29/Dez/2026)
+  if (item.dia_semana && item.lev_elemento_id) {
+    var hj = dia ? phIso(dia) : phHoje(), ult = ultimaIso ? localDateStr(new Date(ultimaIso)) : null;
+    var cedo = ult ? phMais(ult, { semanal: 3, quinzenal: 10, mensal: 24 }[item.frequencia] || 3) : (phIso(item.desde) || hj);
+    var marcada = phMais(cedo, (item.dia_semana - phWd(cedo) + 7) % 7);
+    if (hj < marcada) return null;
+    return { atraso: hj > marcada, dias: phDias(ultimaIso || item.desde) };
+  }
   var periodo = PH_PERIODO[item.frequencia];
   if (!periodo) return null;
   // Sem historico, conta-se a partir do dia em que a tarefa entrou no plano.
@@ -17385,11 +17826,11 @@ function ResolucaoZonas(props) {
       if (!job) { if (vivo) setDados({ erro: "Servico nao encontrado." }); return; }
       var cid = encodeURIComponent(job.client_id || "");
       var r = await Promise.all([
-        get("plano_zonas?select=zona,minutos,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem.asc"),
+        get("plano_zonas?select=*&client_id=eq." + cid + "&ativo=is.true&order=ordem.asc"),
         get("plano_ajustes?select=zona,motivo,nota,funcionario_id,criado_em&servico_id=eq." + sid + "&order=criado_em.asc"),
         get("checklist_lalf_marcacoes?select=zona,passo,marcado_em&servico_id=eq." + sid + "&feito=is.true"),
         get("plano_resolucoes?select=zona,decisao,nota,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc"),
-        get("plano_higienizacao?select=id,zona,frequencia,desde&client_id=eq." + cid + "&ativo=is.true"),
+        get("plano_higienizacao?select=*&client_id=eq." + cid + "&ativo=is.true"),
         fetch(SUPABASE_URL + "/rest/v1/rpc/ultimas_por_item?p_client=" + cid, { headers: dbHeaders() }).then(function(x) { return x.ok ? x.json() : []; }).catch(function() { return []; })
       ]);
       if (!vivo) return;
@@ -17397,7 +17838,9 @@ function ResolucaoZonas(props) {
       // mensais que nao eram devidas punha no dossie trabalho que ninguem fez.
       var ult = {};
       (Array.isArray(r[5]) ? r[5] : []).forEach(function(x) { ult[x.plano_item_id] = x.ultima; });
-      r[4] = (r[4] || []).filter(function(i) { return i.frequencia === "visita" || !!phDevidaHoje(i, ult[i.id]); });
+      var dv = phIso(job.date) || phHoje();
+      r[0] = phZonasDoDia(r[0], dv, (job.team || []).length);
+      r[4] = phVigor(r[4], dv).filter(function(i) { return i.frequencia === "visita" || !!phDevidaHoje(i, ult[i.id], dv); });
       setDados({ job: job, zonas: r[0] || [], ajustes: r[1] || [], marcas: r[2] || [], resolucoes: r[3] || [], itens: r[4] || [] });
     })();
     return function() { vivo = false; };
@@ -17669,9 +18112,12 @@ function ChecklistPlano(props) {
   const job = props.job;
   const empId = props.empId;
   const empsMap = props.empsMap || {};
-  const zonasPlano = props.zonasPlano || [];
-  const itens = props.itens || [];
+  const diaVisita = phIso(job.date) || phHoje();
+  const zonasTodas = phVigor(props.zonasPlano || [], diaVisita);
+  const itens = phVigor(props.itens || [], diaVisita);
+  const pessoas = Math.max(1, (job.team || []).length);
   const onTerminar = props.onTerminar;
+  const [verOutras, setVerOutras] = useState(false);
   const [marcacoes, setMarcacoes] = useState({});
   const [ultimas, setUltimas] = useState({});
   const [aberta, setAberta] = useState(null);
@@ -17685,6 +18131,7 @@ function ChecklistPlano(props) {
   const [notaForm, setNotaForm] = useState(null);
   const [terminada, setTerminada] = useState(false);
   const aEscrever = React.useRef(0);
+  const aFazerTudo = React.useRef(false);
   const vivo = React.useRef(true);
   const aplicadoAqui = React.useRef({});
   const nPeriodicas = React.useRef(0);
@@ -17779,6 +18226,10 @@ function ChecklistPlano(props) {
   }, [job.id]);
 
   function marcado(zona, passo) { var k = marcacoes[zona + "|" + passo]; return !!(k && k.feito); }
+  // As de hoje, mais alguma que a equipa tenha aberto sem estar prevista.
+  const doDia = phZonasDoDia(zonasTodas, diaVisita, 1);
+  const zonasPlano = zonasTodas.filter(function(z) { return doDia.some(function(x) { return x.id === z.id; }) || marcado(z.zona, "abertura"); });
+  const outrasZonas = zonasTodas.filter(function(z) { return zonasPlano.indexOf(z) < 0; });
   function quando(zona, passo) { var k = marcacoes[zona + "|" + passo]; return k ? k.em : null; }
   function quem(zona, passo) {
     var k = marcacoes[zona + "|" + passo];
@@ -17807,10 +18258,12 @@ function ChecklistPlano(props) {
     pintar(chave, { feito: true, por: d.por || empId, em: d.em || new Date().toISOString() });
     if (d.ok === false) window.alert((nomes[d.por] || "Outra pessoa") + " marcou esta tarefa às " + ckHora(d.em) + ", antes de ti.\n\nSe foste tu que a fizeste, carrega em «Deixar nota».");
   }
-  // So quando vai uma pessoa: as tarefas de cada visita de uma vez. As periodicas e as
+  // As tarefas de cada visita de uma vez, em nome de quem carrega. O que a colega ja
+  // marcou nao muda: quem marca primeiro fica com a tarefa. As periodicas e as
   // que tem tempo de contacto ficam sempre uma a uma. (29/Dez/2026)
   async function fazerTudo(z, lista) {
-    if (aEscrever.current) return;
+    if (aFazerTudo.current) return;
+    aFazerTudo.current = true;
     aEscrever.current++;
     lista.forEach(function(i) { pintar(z.zona + "|plano:" + i.id, { feito: true, por: empId, em: new Date().toISOString() }); });
     for (var n = 0; n < lista.length; n++) {
@@ -17825,6 +18278,7 @@ function ChecklistPlano(props) {
       if (r.dados) pintar(chave, { feito: true, por: r.dados.por || empId, em: r.dados.em });
     }
     aEscrever.current--;
+    aFazerTudo.current = false;
   }
   async function desfazer(z, i) {
     if (!window.confirm("Desfazer a tua marca em «" + i.tarefa + "»?\n\nA tarefa volta a ficar por fazer. Fica registado que a desfizeste.")) return;
@@ -17924,11 +18378,18 @@ function ChecklistPlano(props) {
       if (i.frequencia === "visita") return null;
       // Feita nesta visita continua a vista, para as duas saberem que esta feita.
       if (marcado(z.zona, "plano:" + i.id)) return { item: i, estado: { atraso: false, dias: 0 } };
-      var d = phDevidaHoje(i, ultimas[i.id]);
+      var d = phDevidaHoje(i, ultimas[i.id], diaVisita);
       return d ? { item: i, estado: d } : null;
     }).filter(Boolean);
   };
 
+  // No levantamento o tempo e de uma pessoa e conta-se tarefa a tarefa: soma-se o
+  // que e para hoje e reparte-se por quem vai. (29/Dez/2026)
+  function previstoDe(z) {
+    if (!z.lev_zona_id) return parseInt(z.minutos, 10) || 0;
+    var m = rotinaDe(z).concat(extrasDe(z).map(function(e) { return e.item; })).reduce(function(s, i) { return s + (Number(i.minutos) || 0); }, 0);
+    return m > 0 ? Math.max(1, Math.round(m / pessoas)) : 0;
+  }
   // Uma zona resolve-se de duas maneiras: fechada, ou com o motivo registado.
   // Sem isto, uma zona que nao deu prendia a visita inteira. (8/Dez/2026)
   // Recado impeditivo e zona fechada nao podem coexistir. Com o recado enviado a
@@ -17946,7 +18407,7 @@ function ChecklistPlano(props) {
   }
   var porFazer = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho"); });
   var porResolver = zonasPlano.filter(function(z) { return !marcado(z.zona, "fecho") && !ajustados[z.zona]; });
-  var minutosQueFaltam = porFazer.reduce(function(s, z) { return s + (parseInt(z.minutos, 10) || 0); }, 0);
+  var minutosQueFaltam = porFazer.reduce(function(s, z) { return s + previstoDe(z); }, 0);
 
   // ── estilos, na linguagem da maqueta aprovada ──
   var ecra = { minHeight: "100vh", background: "#EEF2F6", maxWidth: 520, margin: "0 auto", paddingBottom: 28 };
@@ -18059,20 +18520,20 @@ function ChecklistPlano(props) {
       React.createElement("div", { style: { flex: 1, minWidth: 0 } },
         extra ? React.createElement("div", { style: { fontSize: 11, fontWeight: 800, letterSpacing: .8, marginBottom: 4, color: feito ? "#1F7A3D" : (extra.atraso ? "#9B2C2C" : "#8F5208") } },
           feito ? "FEITO HOJE" : (extra.atraso ? "EM ATRASO" : "HOJE TAMBÉM")) : null,
-        React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: "#334155", lineHeight: 1.35 } }, i.tarefa),
+        React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: "#334155", lineHeight: 1.35 } }, phTituloItem(i)),
         React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", marginTop: 2, lineHeight: 1.4 } },
-          [i.produto, i.dose, i.pano ? ("pano " + phPano(i.pano)) : null].filter(Boolean).join(" · ")),
+          [phMedida(i), i.produto, i.dose, i.pano ? ("pano " + phPano(i.pano)) : null].filter(Boolean).join(" · ")),
         i.nota ? React.createElement("div", { style: { fontSize: 12.5, color: "#8A6A2F", marginTop: 4, lineHeight: 1.45 } }, i.nota) : null),
       direita);
   }
 
   // ── zona aberta ──
   if (aberta) {
-    var z = zonasPlano.filter(function(x) { return x.zona === aberta; })[0];
+    var z = zonasTodas.filter(function(x) { return x.zona === aberta; })[0];
     if (!z) { setAberta(null); return null; }
     var abertaEm = quando(z.zona, "abertura");
     var decorrido = abertaEm ? (Date.now() - new Date(abertaEm).getTime()) : 0;
-    var previsto = parseInt(z.minutos, 10) || 0;
+    var previsto = previstoDe(z);
     var pct = previsto > 0 ? Math.min(100, Math.round(decorrido / (previsto * 60000) * 100)) : 0;
     var extras = extrasDe(z);
     var rotina = rotinaDe(z);
@@ -18121,7 +18582,7 @@ function ChecklistPlano(props) {
         previsto > 0 ? React.createElement("div", { style: { background: "#fff", borderRadius: 12, padding: "13px 15px", marginBottom: 12 } },
           React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, color: "#44576D", marginBottom: 9 } },
             React.createElement("span", null, phMinutos(decorrido) + " nesta zona"),
-            React.createElement("span", { style: { fontWeight: 500, color: "#7B8A9C" } }, previsto + " previstos")),
+            React.createElement("span", { style: { fontWeight: 500, color: "#7B8A9C" } }, previsto + (previsto === 1 ? " previsto" : " previstos") + (z.lev_zona_id && pessoas > 1 ? " a " + (["", "", "duas", "três", "quatro"][pessoas] || pessoas) : ""))),
           React.createElement("div", { style: { height: 7, background: "#DDE5EE", borderRadius: 4, overflow: "hidden" } },
             React.createElement("div", { style: { height: "100%", width: pct + "%", background: "#2D6CA8", borderRadius: 4 } }))) : null,
 
@@ -18154,7 +18615,10 @@ function ChecklistPlano(props) {
           rotina.map(function(i, k) { return linhaTarefa(z, i, k === rotina.length - 1, null); })) : null,
         (function() {
           var r1 = rotina.filter(function(i) { return !i.tempo_contacto_min && !marcado(z.zona, "plano:" + i.id); });
-          if (colegas.length || terminada || marcado(z.zona, "fecho") || r1.length < 2) return null;
+          if (terminada || marcado(z.zona, "fecho") || r1.length < 2) return null;
+          if (colegas.length) return React.createElement("button", { style: Object.assign({}, btnS, { marginBottom: 12, color: "#143055", borderColor: "#143055", fontWeight: 800 }), onClick: function() { fazerTudo(z, r1); } },
+            r1.length === rotina.length ? "Fiz eu tudo nesta zona" : "Fiz eu o que falta",
+            React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, color: "#5D7086", marginTop: 3 } }, "as " + r1.length + (r1.length === rotina.length ? "" : " que faltam") + " ficam em teu nome"));
           return React.createElement("button", { style: Object.assign({}, btnS, { marginBottom: 12, color: "#143055", borderColor: "#143055", fontWeight: 800 }), onClick: function() { fazerTudo(z, r1); } }, r1.length === rotina.length ? "Fiz tudo nesta zona" : "Fiz as outras " + r1.length);
         })(),
 
@@ -18218,10 +18682,17 @@ function ChecklistPlano(props) {
                       : (abertaJa ? ("aberta às " + (ini ? new Date(ini).toTimeString().slice(0, 5) : "") + (todas.length ? " · " + jaFeitas + " de " + todas.length + " tarefas" : "")) : "por fazer"))),
             selo ? React.createElement("span", { style: { display: "inline-block", marginTop: 5, fontSize: 11, fontWeight: 800, color: "#1F7A3D", background: "#E4F3E6", borderRadius: 7, padding: "4px 9px" } }, selo) : null),
           (nExtras && !fechada) ? React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: "#B06D12", background: "#FFF5E8", borderRadius: 7, padding: "5px 9px" } }, "+" + nExtras) : null,
-          z.minutos ? React.createElement("span", { style: { fontSize: 12.5, fontWeight: 700, color: fechada ? "#1F7A3D" : "#7B8A9C", background: fechada ? "#E4F3E6" : "#F1F5F9", borderRadius: 7, padding: "5px 10px" } }, fechada ? "✓" : (z.minutos + " min")) : null,
+          previstoDe(z) ? React.createElement("span", { style: { fontSize: 12.5, fontWeight: 700, color: fechada ? "#1F7A3D" : "#7B8A9C", background: fechada ? "#E4F3E6" : "#F1F5F9", borderRadius: 7, padding: "5px 10px" } }, fechada ? "✓" : (previstoDe(z) + " min")) : null,
           React.createElement("span", { style: { fontSize: 15, color: "#CBD5E1" } }, fechada ? "" : "›"));
       }),
 
+      outrasZonas.length && !terminada ? React.createElement("div", null,
+        React.createElement("button", { style: Object.assign({}, btnS, { fontSize: 14 }), onClick: function() { setVerOutras(!verOutras); } }, verOutras ? "Esconder as zonas de outros dias" : (outrasZonas.length === 1 ? "Há 1 zona que hoje não está prevista" : "Há " + outrasZonas.length + " zonas que hoje não estão previstas")),
+        verOutras ? outrasZonas.map(function(z) {
+          return React.createElement("div", { key: z.id, onClick: function() { abrirZona(z); }, style: { background: "#fff", cursor: "pointer", border: "1.5px dashed #CFDAE5", borderRadius: 12, padding: "13px 15px", marginTop: 8, display: "flex", alignItems: "center", gap: 10 } },
+            React.createElement("div", { style: { flex: 1, fontSize: 15, fontWeight: 700, color: "#44576D" } }, z.zona, React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, color: "#7B8A9C", marginTop: 3 } }, "prevista: " + phDiasTxt(z))),
+            React.createElement("span", { style: { fontSize: 15, color: "#CBD5E1" } }, "›"));
+        }) : null) : null,
       React.createElement("div", { style: { marginTop: 14, fontSize: 14.5, color: "#5D7086", textAlign: "center", lineHeight: 1.6 } },
         porFazer.length === 0
           ? React.createElement("b", { style: { color: "#1F7A3D" } }, "Zonas todas fechadas.")
@@ -18264,7 +18735,7 @@ function ChecklistLALF(props) {
     Promise.all([
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(job.client_id) + "&ativo=is.true&order=ordem"),
       db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(job.client_id) + "&ativo=is.true&order=ordem,tarefa")
-    ]).then(function(r) { setPlano({ zonas: r[0] || [], itens: r[1] || [] }); });
+    ]).then(function(r) { var dv = phIso(job.date) || phHoje(); setPlano({ zonas: phVigor(r[0], dv), itens: phVigor(r[1], dv) }); });
   }, [job.client_id]);
   useEffect(function() {
     db.list("checklist_lalf_marcacoes", "?select=*&servico_id=eq." + encodeURIComponent(job.id)).then(function(rows) {
@@ -18444,7 +18915,7 @@ function PortalPlano(props) {
       fetch(SUPABASE_URL + "/rest/v1/rpc/ultimas_por_item?p_client=" + encodeURIComponent(clientId), { headers: dbHeaders() })
         .then(function(x) { return x.ok ? x.json() : null; }).catch(function() { return null; })
     ]).then(function(r) {
-      setZonas(r[0] || []); setItens(r[1] || []); setMarcas(r[2] || []); setServicos(r[3] || []);
+      setZonas(phVigor(r[0], localDateStr())); setItens(phVigor(r[1], localDateStr())); setMarcas(r[2] || []); setServicos(r[3] || []);
       if (Array.isArray(r[4])) {
         var uu = {};
         r[4].forEach(function(x) { if (x && x.plano_item_id) uu[x.plano_item_id] = x.ultima; });
@@ -18539,7 +19010,7 @@ function PortalPlano(props) {
               var u = ultimaItem(i.id);
               var porVisita = i.frequencia === "visita";
               return React.createElement("div", { key: i.id, style: { display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 0", borderBottom: "1px solid #F4F8FB", alignItems: "flex-start" } },
-                React.createElement("div", { style: { fontSize: 13, color: "#334155", flex: 1, lineHeight: 1.4 } }, i.tarefa,
+                React.createElement("div", { style: { fontSize: 13, color: "#334155", flex: 1, lineHeight: 1.4 } }, phTituloItem(i), phMedida(i) ? " · " + phMedida(i) : null,
                   React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 3 } },
                     u ? ("\xFAltima vez: " + new Date(u).toLocaleDateString("pt-PT", { day: "numeric", month: "short" })) : "ainda n\xE3o registado")),
                 React.createElement("span", { style: { fontSize: 11, fontWeight: 700, whiteSpace: "nowrap", height: "fit-content", borderRadius: 6, padding: "3px 8px",
@@ -18866,18 +19337,21 @@ function ClientPortal(props) {
       db.list("client_notes", "?select=*&partilhada=is.true&servicos_restantes=gt.0&expires_at=gte." + nowStr),
       db.list("clientes", "?select=id,checklist_lalf&checklist_lalf=not.is.null"),
       db.list("funcionarios", "?select=id,name"),
-      db.list("plano_zonas", "?select=client_id,zona&ativo=is.true&order=ordem"),
+      db.list("plano_zonas", "?select=*&ativo=is.true&order=ordem&limit=20000"),
       clientId ? db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem") : Promise.resolve([]),
       clientId ? db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem,tarefa") : Promise.resolve([])
     ]).then(function(results) {
-      setPlanoCliente({ zonas: results[5] || [], itens: results[6] || [] });
       const rows = phFiltraAgora(results[0], hojeStr);
+      // O plano e o do dia da visita: a que passa da meia-noite fica com o da vespera.
+      const aVisita = rows.filter(function(j) { return j.client_id === clientId && (j.team || []).indexOf(empId) !== -1 && !j.check_out; })[0];
+      const diaPlano = (aVisita && phIso(aVisita.date)) || hojeStr;
+      setPlanoCliente({ zonas: phZonasDoDia(results[5], diaPlano, aVisita ? (aVisita.team || []).length : 1), todas: phVigor(results[5], diaPlano), itens: phVigor(results[6], diaPlano) });
       const notas = results[1] || [];
       var lalfMap = {};
       (results[2] || []).forEach(function(c) { lalfMap[c.id] = c.checklist_lalf; });
       // As zonas do plano contam como zonas, e substituem a lista antiga quando existem.
       var __comPlano2 = {};
-      (results[4] || []).forEach(function(z) {
+      phVigor(results[4], hojeStr).forEach(function(z) {
         if (!__comPlano2[z.client_id]) { lalfMap[z.client_id] = []; __comPlano2[z.client_id] = true; }
         if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
       });
@@ -19351,7 +19825,7 @@ function ClientPortal(props) {
         return /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "#EEF2F6", zIndex: 90, overflowY: "auto" } },
           /* @__PURE__ */ React.createElement(ChecklistPlano, {
             job: job, empId: currentEmp ? currentEmp.id : null, empsMap: empsMapTeam,
-            zonasPlano: planoCliente.zonas, itens: planoCliente.itens,
+            zonasPlano: planoCliente.todas || planoCliente.zonas, itens: planoCliente.itens,
             onTerminar: function() { setChecklistJob(null); }
           }));
       }
