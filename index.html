@@ -6010,25 +6010,18 @@ function Routes() {
 }
 // Dossie de higienizacao do mes — o documento que se vende ao cliente e que serve
 // de prova numa auditoria. Nao e o plano: o plano diz o que se prometeu, isto diz
-// o que se entregou, com quem e a que horas. (10/Dez/2026)
+// o que se entregou. Organizado por ZONA: em cada uma, uma linha por dia, com as
+// horas e o nome de quem fez cada tarefa. (29/Dez/2026)
+// Regra: so se escreve o que esta registado. O que nao se sabe diz-se que nao se sabe.
 async function phDossieMes(cliente, mes, emps) {
   await phCarregarCatalogo();   // sem isto o dossie sai com tudo "por classificar"
   function esc(x) {
     return String(x == null ? "" : x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function nomeEmp(id) {
-    if (!id) return null;
-    if (id === "gestao") return "Gestão";
-    var e = (emps || []).filter(function(x) { return x.id === id; })[0];
-    return e ? e.name : id;
-  }
-  function hora(iso) { try { return new Date(iso).toTimeString().slice(0, 5); } catch (e) { return "—"; } }
-
   var ano = parseInt(mes.slice(0, 4), 10), m0 = parseInt(mes.slice(5, 7), 10);
   var nDias = new Date(ano, m0, 0).getDate();
   var ini = mes + "-01", fimMes = mes + "-" + String(nDias).padStart(2, "0");
-  // Um dossie nao acusa falhas em dias que ainda nao chegaram: o periodo acaba
-  // hoje quando o mes ainda vai a meio. (10/Dez/2026)
+  // Um dossie nao acusa falhas em dias que ainda nao chegaram. (10/Dez/2026)
   var hojeIso = localDateStr();
   var emCurso = fimMes > hojeIso;
   var fim = emCurso ? hojeIso : fimMes;
@@ -6036,273 +6029,248 @@ async function phDossieMes(cliente, mes, emps) {
 
   function pedir(t, q) { return db.list(t, q).catch(function() { return []; }); }
   var r = await Promise.all([
-    pedir("servicos", "?select=*&client_id=eq." + cid + "&date=gte." + ini + "&date=lte." + fim + "&order=date"),
-    pedir("plano_zonas", "?select=zona,pavimento,minutos,dias,instrucao,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
-    pedir("plano_higienizacao", "?select=id,zona,tarefa,frequencia,produto,pano,tempo_contacto_min,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem")
+    pedir("servicos", "?select=*&client_id=eq." + cid + "&date=gte." + ini + "&date=lte." + fim + "&order=date,t1"),
+    pedir("plano_zonas", "?select=*&client_id=eq." + cid + "&order=ordem"),
+    pedir("plano_higienizacao", "?select=*&client_id=eq." + cid + "&order=ordem,tarefa"),
+    pedir("funcionarios", "?select=id,name")
   ]);
-  var servicos = r[0] || [], zonas = r[1] || [], itens = r[2] || [];
+  // A visita de hoje que ainda nao comecou nao e uma falta.
+  var servicos = (r[0] || []).filter(function(s) { return s.status !== "cancelado" && (s.date < hojeIso || !!s.check_in); });
   if (!servicos.length) { window.alert("Não há visitas registadas neste mês para este cliente."); return; }
+  // Vale o plano que esteve em vigor no periodo, e nao so o de hoje.
+  function emVigor(x) {
+    if (x.desde && String(x.desde).slice(0, 10) > fim) return false;
+    return x.ativo !== false || (!!x.ate && String(x.ate).slice(0, 10) >= ini);
+  }
+  var vistas = {};
+  var zonas = (r[1] || []).filter(emVigor).sort(function(a, b) { return (a.ativo === false ? 1 : 0) - (b.ativo === false ? 1 : 0); })
+    .filter(function(z) { if (vistas[z.zona]) return false; vistas[z.zona] = true; return true; })
+    .sort(function(a, b) { return (a.ordem || 0) - (b.ordem || 0); });
+  var itens = (r[2] || []).filter(emVigor);
+  var nomes = ckNomes((r[3] || []).length ? r[3] : (emps || []));
+  function nome1(id) { return !id ? null : id === "gestao" ? "Gestão" : (nomes[id] || id); }
 
-  var ids = servicos.map(function(s) { return s.id; });
-  var emLotes = [];
-  for (var i0 = 0; i0 < ids.length; i0 += 40) emLotes.push(ids.slice(i0, i0 + 40));
-  var marcas = [], ajustes = [];
-  for (var li = 0; li < emLotes.length; li++) {
-    var lista = emLotes[li].map(function(x) { return '"' + x + '"'; }).join(",");
+  var ids = servicos.map(function(s) { return s.id; }), marcas = [], ajustes = [], resol = [];
+  for (var li = 0; li < ids.length; li += 8) {
+    var lista = ids.slice(li, li + 8).map(function(x) { return '"' + x + '"'; }).join(",");
     var rr = await Promise.all([
       pedir("checklist_lalf_marcacoes", "?select=servico_id,zona,passo,marcado_em,funcionario_id,plano_item_id&feito=is.true&servico_id=in.(" + lista + ")&order=marcado_em.asc"),
-      pedir("plano_ajustes", "?select=servico_id,zona,motivo,nota&servico_id=in.(" + lista + ")")
+      pedir("plano_ajustes", "?select=servico_id,zona,motivo&servico_id=in.(" + lista + ")"),
+      pedir("plano_resolucoes", "?select=servico_id,zona,decisao,decidido_em&servico_id=in.(" + lista + ")&order=decidido_em.asc")
     ]);
-    marcas = marcas.concat(rr[0] || []);
-    ajustes = ajustes.concat(rr[1] || []);
+    marcas = marcas.concat(rr[0] || []); ajustes = ajustes.concat(rr[1] || []); resol = resol.concat(rr[2] || []);
   }
 
-  // ── o que aconteceu ──
-  var porServico = {};
-  marcas.forEach(function(x) {
-    var k = x.servico_id;
-    if (!porServico[k]) porServico[k] = { abr: {}, fec: {}, itens: {} };
-    if (x.passo === "abertura" && x.zona && !porServico[k].abr[x.zona]) porServico[k].abr[x.zona] = x.marcado_em;
-    if (x.passo === "fecho" && x.zona) porServico[k].fec[x.zona] = x.marcado_em;
-    if (x.plano_item_id && String(x.passo || "").indexOf("plano:") === 0) porServico[k].itens[x.plano_item_id] = x.marcado_em;
-  });
-  var ajPorServico = {};
-  ajustes.forEach(function(a) { (ajPorServico[a.servico_id] = ajPorServico[a.servico_id] || []).push(a); });
-
-  function minutosVisita(s) {
-    if (!s.check_in || !s.check_out) return 0;
-    var a = s.check_in.split(":"), b = s.check_out.split(":");
-    var m1 = parseInt(a[0], 10) * 60 + parseInt(a[1], 10);
-    var m2 = parseInt(b[0], 10) * 60 + parseInt(b[1], 10);
-    if (isNaN(m1) || isNaN(m2)) return 0;
-    if (m2 < m1) m2 += 1440;
-    return m2 - m1;
-  }
-  var feitas = servicos.filter(function(s) { return !!s.check_out; });
-  var minutosTotais = servicos.reduce(function(t, s) { return t + minutosVisita(s); }, 0);
-  function hm(min) {
-    if (!min) return "\u2014";
-    var h = Math.floor(min / 60), m = min % 60;
-    return h ? (h + "h" + String(m).padStart(2, "0")) : (m + " min");
-  }
-  var totalZonasFechadas = 0;
-  servicos.forEach(function(s) { totalZonasFechadas += Object.keys((porServico[s.id] || {}).fec || {}).length; });
-  var totalAccoes = marcas.filter(function(x) { return String(x.passo || "").indexOf("plano:") === 0; }).length;
-
-  // periodicas executadas no mes, com as datas
+  // ── o que aconteceu em cada visita ──
   var itemPorId = {}; itens.forEach(function(i) { itemPorId[i.id] = i; });
-  var datasPeriodica = {};
+  var V = {};
   servicos.forEach(function(s) {
-    var ps = (porServico[s.id] || {}).itens || {};
-    Object.keys(ps).forEach(function(iid) {
-      var it = itemPorId[iid];
-      if (!it || it.frequencia === "visita") return;
-      (datasPeriodica[iid] = datasPeriodica[iid] || []).push(s.date);
-    });
+    var a = phHoraMin(s.check_in), b = phHoraMin(s.check_out);
+    var base = new Date(s.date + "T00:00:00").getTime();
+    var fimV = b == null ? null : base + (b + (a != null && b < a ? 1440 : 0)) * 60000;
+    V[s.id] = { s: s, abr: {}, fec: {}, por: {}, itens: {}, aj: {}, res: {}, fim: fimV, dur: (a == null || b == null) ? 0 : (b < a ? b + 1440 : b) - a };
   });
-  var nPeriodicas = Object.keys(datasPeriodica).length;
+  marcas.forEach(function(x) {
+    var v = V[x.servico_id]; if (!v) return;
+    if (x.passo === "abertura" && x.zona && !v.abr[x.zona]) v.abr[x.zona] = x.marcado_em;
+    if (x.passo === "fecho" && x.zona) { v.fec[x.zona] = x.marcado_em; v.por[x.zona] = x.funcionario_id; }
+    if (x.plano_item_id && String(x.passo || "").indexOf("plano:") === 0) v.itens[x.plano_item_id] = x;
+  });
+  ajustes.forEach(function(a) { if (V[a.servico_id] && a.zona && phImpeditivo(a.motivo)) V[a.servico_id].aj[a.zona] = a.motivo; });
+  resol.forEach(function(x) { if (V[x.servico_id] && x.zona) V[x.servico_id].res[x.zona] = x.decisao; });
 
-  // ── calendario ──
-  var diasFeitos = {};
-  feitas.forEach(function(s) { diasFeitos[s.date] = true; });
-  var cal = "";
-  for (var d = 1; d <= nDias; d++) {
-    var iso = mes + "-" + String(d).padStart(2, "0");
-    cal += '<div class="cd' + (diasFeitos[iso] ? " f" : "") + '">' + d + "</div>";
+  function rotinaDa(z) { return itens.filter(function(i) { return i.zona === z && i.frequencia === "visita"; }); }
+  function periodicasDa(z) { return itens.filter(function(i) { return i.zona === z && i.frequencia !== "visita"; }); }
+  // Antes de 29 de Dezembro marcava-se a zona, nao cada tarefa. Nessas visitas
+  // diz-se quem fechou a zona e mais nada: por os nomes nas tarefas seria inventar.
+  servicos.forEach(function(s) {
+    var v = V[s.id], fz = zonas.filter(function(z) { return v.fec[z.zona]; });
+    var com = fz.filter(function(z) { return rotinaDa(z.zona).some(function(i) { return v.itens[i.id]; }); }).length;
+    v.porTarefa = fz.length > 0 && com * 2 >= fz.length;
+  });
+  function prevista(z, iso) {      // true, false, ou null quando o plano nao diz o dia
+    var wd = new Date(iso + "T12:00:00").getDay();
+    if (!z.dias || z.dias === "todas") return true;
+    if (z.dias === "seg_sex") return wd >= 1 && wd <= 5;
+    if (z.dias === "fim_semana") return wd === 0 || wd === 6;
+    return null;
+  }
+  function tardio(v, iso) { return !!iso && v.fim != null && new Date(iso).getTime() > v.fim + PH_GRACA_MIN * 60000; }
+  function tempoDe(v, z) {
+    var a = v.abr[z], f = v.fec[z];
+    if (!f || tardio(v, f)) return null;
+    return { a: a ? new Date(a).getTime() : null, f: new Date(f).getTime() };
   }
 
-  // ── tabela das visitas ──
-  var minZona = {};
-  zonas.forEach(function(z) { if (z.zona) minZona[z.zona] = z.minutos; });
-  var linhas = servicos.map(function(s) {
-    var pp = porServico[s.id] || { abr: {}, fec: {} };
-    var zf = Object.keys(pp.fec);
-    var quem = nomeEmp(s.check_in_emp) || (s.team || []).map(nomeEmp).filter(Boolean).join(", ") || "—";
-    var aj = ajPorServico[s.id] || [];
-    var dt = new Date(s.date + "T12:00:00");
-    var lbl = dt.toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long" });
-    var dur = minutosVisita(s);
+  var DS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+  function diaLbl(iso) { return DS[new Date(iso + "T12:00:00").getDay()] + " " + parseInt(iso.slice(8), 10); }
+  function hm(min) { return !min ? "—" : min < 60 ? min + " min" : Math.floor(min / 60) + "h" + String(min % 60).padStart(2, "0"); }
+  function lista1(a) { return a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " e " + a[a.length - 1]; }
+  function comoSeFaz(i) {
+    return [i.produto, i.pano ? "pano " + phPano(i.pano) : null,
+      i.tempo_contacto_min ? i.tempo_contacto_min + " min de contacto" : null].filter(Boolean).join(" · ");
+  }
+  function titulo(t) { return String(t || "").replace("NOITE DE FUNDO — ", "Fundo: "); }
 
-    if (!s.check_in && !zf.length) {
-      return '<div class="vs vazio"><div class="vh"><span class="vd">' + esc(lbl) + '</span><span class="vq">visita não realizada</span></div></div>';
+  // ── quadro do mes ──
+  var feitas = servicos.filter(function(s) { return !!s.check_in; });
+  var porDia = {};
+  servicos.forEach(function(s) { (porDia[s.date] = porDia[s.date] || []).push(s); });
+  var quadro = '<table class="mx"><tr><th></th>';
+  for (var d = 1; d <= nDias; d++) {
+    var wd0 = new Date(ano, m0 - 1, d).getDay();
+    quadro += '<th' + (wd0 === 0 || wd0 === 6 ? ' class="fs"' : "") + ">" + d + "</th>";
+  }
+  quadro += '<th class="tt">feitas</th></tr>';
+  var conta = {};
+  zonas.forEach(function(z) {
+    var n = 0, p = 0, linha = "";
+    for (var d = 1; d <= nDias; d++) {
+      var iso = mes + "-" + String(d).padStart(2, "0"), cls = "";
+      (porDia[iso] || []).forEach(function(s) {
+        var v = V[s.id], f = !!v.fec[z.zona];
+        if (f) { n++; p++; cls = "f"; }
+        else if (prevista(z, iso) === true && v.res[z.zona] !== "nao_aplicava") { p++; if (!cls) cls = "n"; }
+      });
+      linha += '<td class="q ' + cls + '"></td>';
     }
+    conta[z.zona] = { n: n, p: p, certo: prevista(z, ini) !== null };
+    quadro += "<tr><td>" + esc(z.zona) + "</td>" + linha + '<td class="tt"><b>' + n + "</b>" + (conta[z.zona].certo ? " de " + p : "") + "</td></tr>";
+  });
+  quadro += "</table>";
 
-    // Cada zona com a sua abertura, o seu fecho e o tempo que levou — e o previsto
-    // ao lado. É isto que faz do documento uma prova e não um resumo. (10/Dez/2026)
-    var zl = zonas.filter(function(z) { return pp.fec[z.zona] || pp.abr[z.zona]; }).map(function(z) {
-      var a = pp.abr[z.zona], f = pp.fec[z.zona];
-      var mm = (a && f) ? Math.round((new Date(f) - new Date(a)) / 60000) : null;
-      var prev = minZona[z.zona];
-      return '<div class="zl"><span class="zz">' + esc(z.zona) + '</span><span class="zt">'
-        + (a ? hora(a) : "?") + " → " + (f ? hora(f) : "em aberto")
-        + (mm != null ? ' <b>' + mm + " min</b>" : "")
-        + (prev ? ' <span class="zp">previstos ' + prev + "</span>" : "")
-        + "</span></div>";
+  // ── as visitas ──
+  var visitas = '<div class="dg" style="grid-template-rows:repeat(' + Math.ceil(servicos.length / 3) + ',auto)">' + servicos.map(function(s) {
+    var eq = (s.team || []).map(nome1).filter(Boolean);
+    if (!eq.length && s.check_in_emp) eq = [nome1(s.check_in_emp)];
+    if (!s.check_in) return '<div class="d w"><b>' + diaLbl(s.date) + "</b><span>visita não realizada</span></div>";
+    return '<div class="d"><b>' + diaLbl(s.date) + "</b><span>" + esc(String(s.check_in).slice(0, 5)) + "–" + esc(s.check_out ? String(s.check_out).slice(0, 5) : "em aberto") + " · " + esc(lista1(eq)) + "</span><strong>" + hm(V[s.id].dur) + "</strong></div>";
+  }).join("") + "</div>";
+
+  // ── zona a zona ──
+  var nPer = 0, haZonaSo = null, haSemHora = false;
+  servicos.forEach(function(s) { Object.keys(V[s.id].itens).forEach(function(id) { if (itemPorId[id] && itemPorId[id].frequencia !== "visita") nPer++; }); });
+  var folhas = zonas.map(function(z) {
+    var ro = rotinaDa(z.zona).filter(function(i) { return i.ativo !== false || servicos.some(function(s) { return V[s.id].porTarefa && V[s.id].itens[i.id]; }); });
+    var pe = periodicasDa(z.zona);
+    var temPer = servicos.some(function(s) { return pe.some(function(i) { return V[s.id].itens[i.id]; }); });
+    var linhas = [], juntas = {}, comHora = 0;
+    servicos.forEach(function(s) {
+      var v = V[s.id], f = v.fec[z.zona], a = v.abr[z.zona];
+      if (!s.check_in && !a && !f) return;                         // a falta da visita ja esta na primeira pagina
+      if (!f && !a && prevista(z, s.date) !== true) return;
+      var dados = { s: s, v: v, a: a, f: f, t: tempoDe(v, z.zona) };
+      if (dados.t && dados.t.a) {
+        comHora++;
+        zonas.forEach(function(o) {
+          if (o.zona === z.zona) return;
+          var u = tempoDe(v, o.zona);
+          if (u && u.a && Math.min(u.f, dados.t.f) - Math.max(u.a, dados.t.a) > 60000) juntas[o.zona] = (juntas[o.zona] || 0) + 1;
+        });
+      }
+      if (f && !dados.t) haSemHora = true;
+      linhas.push(dados);
+    });
+    var comum = zonas.filter(function(o) { return juntas[o.zona] && juntas[o.zona] * 2 >= comHora; }).map(function(o) { return o.zona; });
+    // Mais de 12 tarefas nao cabem numa folha ao alto: parte-se em dois quadros.
+    var partes = [], tam = ro.length > 12 ? Math.ceil(ro.length / Math.ceil(ro.length / 12)) : Math.max(ro.length, 1);
+    for (var q = 0; q < Math.max(ro.length, 1); q += tam) partes.push(ro.slice(q, q + tam));
+    var tabelas = partes.map(function(cols, ip) {
+      var ult = ip === partes.length - 1 && temPer, largo = cols.length > 9;
+      var h = '<table class="fo' + (largo ? " largo" : "") + '"><colgroup><col style="width:37px"><col style="width:63px">'
+        + (cols.length ? cols.map(function(i) {
+            var t = i.tarefa || "", w = !largo ? "" : t === "Ambientador" ? 48 : (t === "Lixos" || t.indexOf("Chão") === 0) ? 36 : 42;
+            return w ? '<col style="width:' + w + 'px">' : "<col>";
+          }).join("") : "<col>") + (ult ? '<col style="width:' + (largo ? 112 : 150) + 'px">' : "") + "</colgroup>"
+        + "<thead><tr><th>Dia</th><th>Horas</th>" + (cols.length ? cols.map(function(i) { var c = comoSeFaz(i); return "<th>" + esc(titulo(i.tarefa)) + (c ? "<i>" + esc(c) + "</i>" : "") + "</th>"; }).join("") : "<th></th>")
+        + (ult ? '<th class="pp">Também nesse dia</th>' : "") + "</tr></thead><tbody>";
+      var nc = Math.max(cols.length, 1);
+      linhas.forEach(function(l) {
+        var v = l.v;
+        h += "<tr><td><b>" + diaLbl(l.s.date) + "</b></td>";
+        if (!l.f && !l.a) {
+          var mot = v.res[z.zona] === "nao_aplicava" ? "não se aplicava nesse dia" : v.aj[z.zona] ? "não foi feita: " + (PH_MOTIVO_LBL[v.aj[z.zona]] || "outro motivo") : v.res[z.zona] === "nao_feita" ? "não foi feita" : "sem registo";
+          h += '<td class="sr" colspan="' + (nc + 1 + (ult ? 1 : 0)) + '">' + esc(mot) + "</td></tr>"; return;
+        }
+        h += '<td class="hr">' + (l.t ? (l.t.a ? ckHora(l.a) + "–" : "até ") + ckHora(l.f) : l.f ? "<em>sem hora</em>" : ckHora(l.a) + " <em>aberta</em>") + "</td>";
+        var temNomes = cols.some(function(i) { return v.itens[i.id]; });
+        if (!v.porTarefa && !temNomes) {
+          if (l.f && (!haZonaSo || l.s.date > haZonaSo)) haZonaSo = l.s.date;
+          h += '<td class="zs" colspan="' + nc + '">' + (l.f ? "zona feita, registada por <b>" + esc(nome1(v.por[z.zona]) || "—") + "</b>" : '<em class="nf">zona aberta e não fechada</em>') + "</td>";
+        } else if (!cols.length) h += "<td></td>";
+        else h += cols.map(function(i) {
+          var m = v.itens[i.id];
+          if (m) return "<td>" + esc(nome1(m.funcionario_id) || "—") + "</td>";
+          var fora = (i.desde && String(i.desde).slice(0, 10) > l.s.date) || (i.ativo === false && i.ate && String(i.ate).slice(0, 10) <= l.s.date);
+          return fora ? "<td></td>" : '<td class="nf">não feita</td>';
+        }).join("");
+        if (ult) h += '<td class="pp">' + pe.filter(function(i) { return v.itens[i.id]; }).map(function(i) {
+          return esc(titulo(i.tarefa)) + ": <b>" + esc(nome1(v.itens[i.id].funcionario_id) || "—") + "</b>";
+        }).join("<br>") + "</td>";
+        h += "</tr>";
+      });
+      return h + "</tbody></table>";
     }).join("");
-
-    var naoFeitas = zonas.filter(function(z) { return !pp.fec[z.zona] && !pp.abr[z.zona]; });
-    var oc = aj.map(function(a) {
-      return '<div class="oc">' + esc(a.zona) + ": " + esc(PH_MOTIVO_LBL[a.motivo] || a.motivo)
-        + (a.nota ? " — " + esc(a.nota) : "") + "</div>";
-    }).join("");
-
-    return '<div class="vs"><div class="vh"><span class="vd">' + esc(lbl) + '</span>'
-      + '<span class="vq">' + esc(quem) + '</span>'
-      + '<span class="vt">' + (s.check_in ? esc(s.check_in) + " → " + esc(s.check_out || "em aberto") : "—")
-      + (dur ? " · " + esc(hm(dur)) : "") + '</span>'
-      + '<span class="vn">' + zf.length + "/" + zonas.length + ' zonas</span></div>'
-      + (zl ? '<div class="zls">' + zl + "</div>" : '<div class="oc">sem registo de zonas</div>')
-      + oc
-      + (naoFeitas.length ? '<div class="nf">Sem registo nesta visita: ' + esc(naoFeitas.map(function(z) { return z.zona; }).join(", ")) + "</div>" : "")
-      + "</div>";
+    var c = conta[z.zona];
+    var inf = [String(PH_DIAS_LBL[z.dias] || z.dias || "").toLowerCase(), z.pavimento && z.pavimento !== "A confirmar" ? z.pavimento : null, comum.length ? "ao mesmo tempo que " + comum.join(", ") : null].filter(Boolean).join(" · ");
+    return '<div class="zc"><div class="zh"><b>' + esc(z.zona) + "</b><span>" + esc(inf) + "</span><em" + (c.certo && c.n < c.p ? ' class="fa"' : "") + ">"
+      + c.n + (c.certo ? " de " + c.p : "") + (c.n === 1 && !c.certo ? " visita" : " visitas") + "</em></div>"
+      + (linhas.length ? tabelas : '<p class="sr">Sem registos neste período.</p>') + "</div>";
   }).join("");
 
-  // ── periodicas ──
-  var perRows = Object.keys(datasPeriodica).map(function(iid) {
-    var it = itemPorId[iid];
-    var ds = datasPeriodica[iid].sort().map(function(x) {
-      return new Date(x + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "short" });
-    }).join(", ");
-    return "<tr><td>" + esc(it.tarefa) + "</td><td class='zs'>" + esc(it.zona) + "</td><td class='c'><span class='pil'>"
-      + esc(PH_FREQ_LBL[it.frequencia] || it.frequencia) + "</span></td><td class='c zs'>" + esc(ds) + "</td></tr>";
-  }).join("");
-
-  // ── plano resumido + produtos ──
-  var zonaRows = zonas.map(function(z) {
-    var n = itens.filter(function(i) { return i.zona === z.zona; }).length;
-    return "<tr><td class='dia'>" + esc(z.zona) + "</td><td class='c'>" + n + "</td><td class='zs'>"
-      + esc(z.pavimento || "—") + "</td><td class='c'>" + (z.minutos || "—") + "</td><td class='zs'>"
-      + esc(z.instrucao || "") + "</td></tr>";
-  }).join("");
-
+  // ── produtos ──
   var prods = {};
   itens.forEach(function(i) { var p = String(i.produto || "").trim(); if (p) prods[p] = true; });
   var temCloro = Object.keys(prods).some(function(p) { var n = phNatureza(p); return n && n.nat === "Clorado"; });
   var semFicha = Object.keys(prods).filter(function(p) { return !phNatureza(p); });
   var prodRows = Object.keys(prods).sort().map(function(p) {
-    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de seguran\xE7a" };
+    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de segurança" };
     var cls = n.nat === "POR CLASSIFICAR" ? "pc" : (n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : "")));
-    return "<tr><td class='dia'>" + esc(p) + "</td><td><span class='nat " + cls + "'>" + esc(n.nat)
-      + "</span></td><td class='zs'>" + esc(n.comp) + "</td></tr>";
+    return "<tr><td class='dia'>" + esc(p) + "</td><td><span class='nat " + cls + "'>" + esc(n.nat) + "</span></td><td>" + esc(n.comp) + "</td></tr>";
   }).join("");
 
-  var mesLbl = new Date(ano, m0 - 1, 1).toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
   var hoje = new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" });
+  var mesLbl = new Date(ano, m0 - 1, 1).toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
+  var periodo = "1 a " + parseInt(fim.slice(8), 10) + " de " + mesLbl + (emCurso ? " (mês em curso)" : "");
   var nome = esc(cliente.name || cliente.cn || "Cliente");
   var morada = esc(cliente.address || cliente.addr || "");
-  var ref = "RH-" + mes.replace("-", "-") + "-" + esc(String(cliente.id || "").replace(/[^0-9A-Za-z]/g, ""));
+  var ref = "RH-" + mes + "-" + String(cliente.id || "").replace(/[^0-9A-Za-z]/g, "");
+  var minutos = feitas.reduce(function(t, s) { return t + V[s.id].dur; }, 0);
+  var comDur = feitas.filter(function(s) { return V[s.id].dur > 0; }).length;
+  var tams = feitas.map(function(s) { return (s.team || []).length; }).filter(function(x, i, a) { return a.indexOf(x) === i; });
+  var gente = tams.length === 1 ? ({ 1: ", com uma pessoa", 2: ", com duas pessoas", 3: ", com três pessoas" }[tams[0]] || "") : "";
 
-  var css = "@page{size:A4;margin:12mm 11mm 14mm}*{box-sizing:border-box;margin:0;padding:0}"
-    + 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,sans-serif;color:#1C2B3F;font-size:9.6px}'
-    + ".pg{page-break-after:always}.pg:last-child{page-break-after:auto}"
-    + ".top{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2.2px solid #143055;padding-bottom:9px;margin-bottom:12px}"
-    + ".lg{font-size:18px;font-weight:900;color:#143055;letter-spacing:-.3px}.lg span{color:#2E6DA4}"
-    + ".lg em{display:block;font-size:7.5px;font-weight:700;color:#8795A6;letter-spacing:.5px;font-style:normal;margin-top:1px}"
-    + ".ti{text-align:right}.ti b{font-size:12.5px;font-weight:900;color:#143055;display:block}"
-    + ".ti i{font-size:8.5px;color:#8795A6;font-style:normal;line-height:1.6;display:block}"
-    + "h1{font-size:23px;font-weight:900;color:#143055;letter-spacing:-.5px;line-height:1.2}"
-    + ".sub{font-size:12px;color:#5D7086;margin-top:5px;line-height:1.55}"
-    + ".box{border:1px solid #DCE5EE;border-radius:9px;padding:14px 16px;margin-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:24px}"
-    + ".lb{font-size:8.6px;font-weight:800;color:#94A3B8;letter-spacing:.8px;margin-bottom:4px}"
-    + ".vl{font-size:11.5px;color:#243B55;line-height:1.5}.vl b{color:#143055}"
-    + "h2{font-size:8.6px;font-weight:900;color:#fff;background:#143055;letter-spacing:1px;padding:4px 9px;border-radius:4px;margin:18px 0 9px}"
-    + ".kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}"
-    + ".k{background:#F4F8FB;border-radius:8px;padding:12px 9px;text-align:center}"
-    + ".k .n{font-size:19px;font-weight:900;color:#143055;letter-spacing:-.4px}"
-    + ".k .p{font-size:10px;font-weight:800;color:#1F7A3D;margin-top:1px}"
-    + ".k .l{font-size:8.4px;color:#8795A6;margin-top:3px;line-height:1.3}"
-    + ".calbox{background:#F7FAFC;border:1px solid #DCE5EE;border-radius:9px;padding:12px 14px;margin-top:12px}"
-    + ".cal{display:grid;grid-template-columns:repeat(31,1fr);gap:2.5px;margin-top:5px}"
-    + ".cd{aspect-ratio:1;border-radius:3px;background:#EDF2F7;display:flex;align-items:center;justify-content:center;font-size:6.6px;font-weight:700;color:#A9B6C4}"
-    + ".cd.f{background:#1F7A3D;color:#fff}"
-    + ".leg{font-size:8.6px;color:#8795A6;margin-top:7px}"
-    + ".av{background:#FFF9EE;border:1px solid #EBD7AE;border-radius:8px;padding:11px 13px;font-size:9.6px;color:#7A5E27;line-height:1.6;margin-top:14px}"
-    + ".av b{color:#5E4717}"
-    + ".avq{background:#FEF2F2;border-color:#E8B4B4;color:#7F1D1D}.avq b{color:#5E1414}"
-    + "table{width:100%;border-collapse:collapse;font-size:9.4px}"
-    + "th{text-align:left;font-size:7.6px;font-weight:800;color:#8795A6;letter-spacing:.6px;padding:0 6px 5px;border-bottom:1.3px solid #CFDAE5}"
-    + "td{padding:5px 6px;border-bottom:1px solid #EDF2F7;color:#2B3F57;vertical-align:top;line-height:1.4}"
-    + "td.c,th.c{text-align:center}.dia{font-weight:800;color:#143055;white-space:nowrap}"
-    + ".vs{border:1.1px solid #CFDAE5;border-radius:8px;padding:8px 11px;margin-bottom:7px;break-inside:avoid;page-break-inside:avoid}"
-    + ".vs.vazio{border-style:dashed;border-color:#E2EBF4;padding:6px 11px}"
-    + ".vh{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;border-bottom:1px solid #EDF2F7;padding-bottom:5px;margin-bottom:6px}"
-    + ".vd{font-size:11.5px;font-weight:900;color:#143055;text-transform:capitalize;flex:1}"
-    + ".vq{font-size:9.6px;color:#2E6DA4;font-weight:700}"
-    + ".vt{font-size:9.6px;color:#5D7086;font-weight:700;white-space:nowrap}"
-    + ".vn{font-size:9px;color:#8795A6;white-space:nowrap}"
-    + ".zls{display:grid;grid-template-columns:1fr 1fr;gap:1px 18px}"
-    + ".zl{display:flex;justify-content:space-between;gap:8px;padding:2.4px 0;border-bottom:1px solid #F6F9FC}"
-    + ".zz{font-size:9.4px;color:#243B55}"
-    + ".zt{font-size:9px;color:#8795A6;white-space:nowrap}.zt b{color:#2E6DA4}"
-    + ".zp{color:#B9C4D0}"
-    + ".nf{font-size:8.6px;color:#95A3B4;margin-top:6px;font-style:italic}"
-    + ".zs{color:#5D7086;font-size:8.8px}"
-    + ".oc{color:#8A5A14;font-size:8.4px;margin-top:3px;font-style:italic}"
-    + ".pil{font-size:8.2px;font-weight:800;color:#2E6DA4;background:#EAF2FB;border-radius:4px;padding:2px 6px;white-space:nowrap}"
-    + ".nat{font-size:8.2px;font-weight:800;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#5D7086}.nat.pc{background:#FDE7E7;color:#B42318}.av.avp{background:#FDE7E7;border-color:#F1BDBD;color:#8A2320;margin-top:8px}"
-    + ".nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}"
-    + ".sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:20px;break-inside:avoid;page-break-inside:avoid}"
-    + ".sl{border-top:1px solid #9FADBC;padding-top:6px;font-size:9.2px;color:#5D7086;line-height:1.6}"
-    + ".ft{margin-top:14px;border-top:1px solid #E4EBF2;padding-top:6px;display:flex;justify-content:space-between;font-size:7.4px;color:#A3AEBC}"
-    + ".nt{font-size:9px;color:#8795A6;line-height:1.65;margin-top:12px}"
-    + "@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}";
+  var css = '@page{size:A4;margin:13mm 12mm 15mm;@bottom-left{content:"SamorClean by Fragancelines, Lda · NIF 516814281";font:7.5pt Arial,sans-serif;color:#64748B}@bottom-right{content:"' + ref + ' · Página " counter(page) " de " counter(pages);font:7.5pt Arial,sans-serif;color:#64748B}}'
+    + "*{box-sizing:border-box;margin:0;padding:0}body{font:9.6px/1.45 Arial,Helvetica,sans-serif;color:#1C2B3F;-webkit-print-color-adjust:exact;print-color-adjust:exact}em,i{font-style:normal}"
+    + ".top{display:flex;justify-content:space-between;border-bottom:2px solid #143055;padding-bottom:9px;margin-bottom:14px}.lg{font-size:18px;font-weight:700;color:#143055}.lg span{color:#2E6DA4}.ti{text-align:right;color:#64748B}.ti b{display:block;font-size:12.5px;color:#143055}"
+    + "h1{font-size:23px;color:#143055}.sub{font-size:12px;color:#5D7086;margin:3px 0 14px}h2{font-size:14px;color:#143055;margin:20px 0 9px;break-after:avoid}h2 small{font-weight:400;font-size:10px;color:#64748B;margin-left:7px}.nb{break-before:page;margin-top:0}"
+    + ".k{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.k div{background:#F4F8FB;border-radius:7px;padding:11px 12px;color:#5D7086}.k b{display:block;font-size:19px;color:#143055}"
+    + ".mx{border-collapse:separate;border-spacing:1.6px;width:100%}.mx th{font-size:7.4px;color:#64748B;font-weight:400;text-align:center}.mx .fs{color:#143055;font-weight:700}.mx td:first-child{white-space:nowrap;padding-right:6px;font-size:9px}.q{width:14px;height:14px;border-radius:2.5px;background:#F1F5F9}.q.f{background:#1F7A3D}.q.n{background:#E9A23B}.tt{white-space:nowrap;text-align:right!important;padding-left:6px;font-size:8.6px}"
+    + ".lgd{color:#5D7086;margin-top:7px}.lgd s{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 4px 0 11px;vertical-align:-1px}.lgd s:first-child{margin-left:0}"
+    + ".av{background:#F4F8FB;border-radius:7px;padding:10px 12px;margin-top:15px;color:#3C5068;break-inside:avoid}.avq{background:#FEF2F2;color:#7F1D1D}.avp{background:#FFF5E8;color:#7A4A06}.sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:38px;break-inside:avoid}.sig div{border-top:1px solid #9FADBC;padding-top:6px;color:#5D7086}"
+    + ".dg{display:grid;grid-template-columns:repeat(3,1fr);grid-auto-flow:column;column-gap:22px}.d{display:flex;gap:8px;padding:2px 0;border-bottom:1px solid #F1F5F9}.d b{width:40px;color:#143055}.d span{flex:1;color:#5D7086}.d strong{color:#143055}.d.w span{color:#9A5B00}"
+    + ".zc{border:1px solid #CFDAE5;border-radius:7px;padding:8px 11px;margin-bottom:7px;break-inside:avoid}.zh{display:flex;gap:10px;align-items:baseline;border-bottom:1px solid #E6EDF4;padding-bottom:5px;margin-bottom:6px}.zh b{font-size:11.5px;color:#143055;white-space:nowrap}.zh span{color:#5D7086;flex:1}.zh em{color:#1F7A3D;font-weight:700;white-space:nowrap}.zh em.fa{color:#9A5B00}"
+    + ".fo{width:100%;border-collapse:collapse;table-layout:fixed}.fo+.fo{margin-top:12px}.fo th{font-size:7.6px;line-height:1.25;text-align:left;vertical-align:bottom;color:#143055;padding:0 3px 4px 0;border-bottom:1.5px solid #143055;overflow-wrap:break-word}.fo th i{display:block;font-weight:400;color:#5D7086;font-size:7px}.fo.largo th{font-size:7.1px}.fo td{padding:3px 3px 3px 0;border-bottom:1px solid #EAF0F5;font-size:9.2px;line-height:1.25;overflow-wrap:break-word}.fo tbody tr:nth-child(odd) td{background:#FAFCFD}.fo td b{color:#143055}.hr{color:#3C5068;white-space:nowrap}.fo.largo td.nf{font-size:7.8px}.hr em,.nf{color:#9A5B00}.sr{color:#9A5B00;font-weight:700}.zs{color:#5D7086}.fo .pp{font-size:8px;color:#3C5068;padding-left:4px}"
+    + ".pr{width:100%;border-collapse:collapse}.pr th{text-align:left;font-size:8px;color:#143055;border-bottom:1.5px solid #143055;padding:0 6px 4px 0}.pr td{padding:4px 6px 4px 0;border-bottom:1px solid #EAF0F5;color:#3C5068}.pr .dia{font-weight:700;color:#143055;white-space:nowrap}.pr tr{break-inside:avoid}.nat{font-size:8.2px;font-weight:700;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#475B70}.nat.pc{background:#FFF0D6;color:#7A4A06}.nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}";
 
-  function cab(sub) {
-    return '<div class="top"><div class="lg">Samor<span>Clean</span><em>BY FRAGANCELINES, LDA · NIF 516814281</em></div>'
-      + '<div class="ti"><b>Registo de Higienização</b><i>' + esc(ref) + "</i><i>" + sub + "</i></div></div>";
-  }
-  var rodape = function(n, t) {
-    return '<div class="ft"><span>SamorClean by Fragancelines, Lda · NIF 516814281</span><span>'
-      + esc(ref) + " · Página " + n + " de " + t + "</span></div>";
-  };
-  var assina = '<div class="sig"><div class="sl"><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência<br>Samora Correia, '
-    + esc(hoje) + '</div><div class="sl"><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>';
+  var leitura = "As horas são as do registo que a equipa faz no telemóvel, no local. Quando duas ou mais zonas são limpas ao mesmo tempo, as horas são as do conjunto e aparecem em cada uma delas."
+    + (servicos.some(function(s) { return V[s.id].porTarefa; }) ? " Em cada tarefa, está o nome de quem a fez." : "")
+    + (haZonaSo ? " Até " + new Date(haZonaSo + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long" }) + " registava-se a zona, e não cada tarefa: nesses dias está o nome de quem registou a zona." : "")
+    + (haSemHora ? " Um registo feito depois de a visita fechar aparece como «sem hora»." : "");
 
-  var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Registo de Higienização — ' + nome
-    + " — " + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
-
-    + '<div class="pg">' + cab("emitido a " + esc(hoje))
-    + "<h1>" + nome + "</h1>"
-    + '<div class="sub">' + esc(mesLbl.charAt(0).toUpperCase() + mesLbl.slice(1)) + (morada ? " · " + morada : "") + "</div>"
-    + '<div class="box"><div><div class="lb">PERÍODO ABRANGIDO</div><div class="vl"><b>'
-    + esc(new Date(ano, m0 - 1, 1).toLocaleDateString("pt-PT", { day: "numeric", month: "long" })) + " a "
-    + esc(new Date(ano, m0 - 1, nDias).toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }))
-    + '</b>' + (emCurso ? ' <span style="color:#B06D12;font-weight:800">· mês em curso</span>' : "")
-    + '<br>' + servicos.length + " visitas previstas at" + (emCurso ? "é hoje" : "é ao fim do mês") + "</div></div>"
-    + '<div><div class="lb">PLANO EM VIGOR</div><div class="vl"><b>' + zonas.length + " zonas · " + itens.length
-    + " acções definidas</b><br>Plano de higienização anexo a este registo</div></div></div>"
-
-    + "<h2>CONFORMIDADE DO PERÍODO</h2>"
-    + '<div class="kpis">'
-    + '<div class="k"><div class="n">' + feitas.length + " / " + servicos.length + '</div><div class="p">'
-    + (servicos.length ? Math.round(feitas.length / servicos.length * 100) + "%" : "—") + '</div><div class="l">visitas realizadas</div></div>'
-    + '<div class="k"><div class="n">' + totalZonasFechadas + '</div><div class="l">zonas intervencionadas</div></div>'
-    + '<div class="k"><div class="n">' + hm(minutosTotais) + '</div><div class="l">tempo total no local</div></div>'
-    + '<div class="k"><div class="n">' + nPeriodicas + '</div><div class="l">tarefas periódicas executadas</div></div>'
-    + "</div>"
-
-    + '<div class="calbox"><div class="lb">DIAS COM SERVIÇO REALIZADO</div><div class="cal">' + cal + "</div>"
-    + '<div class="leg">A verde, os dias com serviço realizado e registado no local.</div></div>'
-
-    + '<div class="av"><b>Como foi recolhida esta informação.</b> Cada zona é aberta e fechada pela equipa no próprio local, no telemóvel, no momento em que o trabalho é feito. As horas e a identificação de quem executou são registadas automaticamente pelo sistema e não podem ser introduzidas depois. As tarefas com tempo de contacto de produto só podem ser fechadas depois de decorrido esse tempo.</div>'
-    + assina + rodape(1, 3) + "</div>"
-
-    + '<div class="pg">' + cab(nome + " · " + esc(mesLbl))
-    + "<h2>REGISTO DE VISITAS, ZONA A ZONA</h2>"
-    + linhas
-    + (perRows ? "<h2>TAREFAS PERIÓDICAS EXECUTADAS NO PERÍODO</h2><table><tr><th>TAREFA</th><th style='width:120px'>ZONA</th><th class='c' style='width:86px'>FREQUÊNCIA</th><th class='c' style='width:130px'>DATAS DE EXECUÇÃO</th></tr>" + perRows + "</table>" : "")
-    + rodape(2, 3) + "</div>"
-
-    + '<div class="pg">' + cab(nome + " · " + esc(mesLbl))
-    + "<h2>O QUE ESTÁ CONTRATADO, ZONA A ZONA</h2>"
-    + "<table><tr><th style='width:150px'>ZONA</th><th class='c' style='width:52px'>ACÇÕES</th><th style='width:120px'>PAVIMENTO</th><th class='c' style='width:44px'>MIN.</th><th>NOTA DE MÉTODO</th></tr>"
-    + zonaRows + "</table>"
-    + (prodRows ? "<h2>PRODUTOS UTILIZADOS NESTE ESPAÇO</h2><table><tr><th style='width:150px'>PRODUTO</th><th style='width:130px'>NATUREZA</th><th>COMPOSIÇÃO</th></tr>" + prodRows + "</table>" : "")
-    + (temCloro ? '<div class="av avq"><b>Regra de segurança química observada em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? ' As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido.' : '') + '</div>' : "")
-    + (semFicha.length ? '<div class="av avp"><b>Por classificar:</b> ' + esc(semFicha.sort().join(", ")) + '.</div>' : "")
-    + '<div class="nt">Este documento é emitido a partir dos registos recolhidos no local pela equipa da SamorClean, no momento da execução. Reproduz a totalidade do período indicado e não é editável após emissão. Para qualquer esclarecimento sobre o seu conteúdo, a SamorClean disponibiliza-se para o prestar directamente à entidade auditora.</div>'
-    + assina + rodape(3, 3) + "</div>"
-
+  var html = '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Registo de Higienização — ' + nome + " — " + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
+    + '<div class="top"><div class="lg">Samor<span>Clean</span></div><div class="ti"><b>Registo de Higienização</b>' + esc(ref) + " · emitido a " + esc(hoje) + "</div></div>"
+    + "<h1>" + nome + '</h1><div class="sub">' + esc(periodo) + (morada ? " · " + morada : "") + "</div>"
+    + '<div class="k"><div><b>' + feitas.length + " de " + servicos.length + "</b>visitas realizadas</div><div><b>" + hm(minutos) + "</b>no local" + gente + "</div><div><b>" + hm(comDur ? Math.round(minutos / comDur) : 0)
+    + "</b>por visita, em média</div><div><b>" + nPer + "</b>tarefas periódicas feitas</div></div>"
+    + (zonas.length ? "<h2>O mês, zona a zona</h2>" + quadro + '<div class="lgd"><s style="background:#1F7A3D"></s>Limpa<s style="background:#E9A23B"></s>Prevista e sem registo<s style="background:#E2E8F0"></s>Não prevista nesse dia</div>' : "")
+    + "<h2>As visitas<small>entrada, saída, equipa e duração</small></h2>" + visitas
+    + '<div class="av"><b>Como se lê este documento.</b> ' + esc(leitura) + "</div>"
+    + '<div class="sig"><div><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência</div><div><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>'
+    + (zonas.length ? '<h2 class="nb">Zona a zona<small>o que se fez, quem fez, em que dias e a que horas</small></h2>' + folhas : "")
+    + (prodRows ? '<h2>Produtos usados neste espaço</h2><table class="pr"><tr><th style="width:150px">Produto</th><th style="width:120px">Natureza</th><th>Composição</th></tr>' + prodRows + "</table>" : "")
+    + (temCloro ? '<div class="av avq"><b>Regra de segurança química.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? " As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido." : "") + "</div>" : "")
+    + (semFicha.length ? '<div class="av avp"><b>Por classificar:</b> ' + esc(semFicha.sort().join(", ")) + ".</div>" : "")
     + "<scr" + "ipt>window.onload=function(){window.print();}</scr" + "ipt></body></html>";
 
   var win = window.open("", "_blank");
@@ -6331,7 +6299,7 @@ function VisitaDetalhe(props) {
     function pedir(t, q) { return db.list(t, q).catch(function() { return []; }); }
     Promise.all([
       pedir("plano_zonas", "?select=zona,minutos,ordem&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
-      pedir("plano_higienizacao", "?select=id,zona,tarefa,frequencia&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
+      pedir("plano_higienizacao", "?select=id,zona,tarefa,frequencia,ativo&client_id=eq." + cid + "&order=ordem,tarefa"),
       pedir("checklist_lalf_marcacoes", "?select=zona,passo,marcado_em,funcionario_id,plano_item_id&servico_id=eq." + sid + "&feito=is.true&order=marcado_em.asc"),
       pedir("plano_ajustes", "?select=zona,motivo,nota,funcionario_id&servico_id=eq." + sid),
       pedir("plano_resolucoes", "?select=zona,decisao,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc")
@@ -6361,7 +6329,10 @@ function VisitaDetalhe(props) {
     if (m.passo === "reabertura") { if (!reab[m.zona]) reab[m.zona] = []; reab[m.zona].push(m.marcado_em); }
   });
   var feitos = {};
-  d.marcas.forEach(function(m) { if (m.plano_item_id && String(m.passo || "").indexOf("plano:") === 0) feitos[m.plano_item_id] = true; });
+  d.marcas.forEach(function(m) { if (m.plano_item_id && String(m.passo || "").indexOf("plano:") === 0) feitos[m.plano_item_id] = m; });
+  // Ate 28 de Dezembro as tarefas de cada visita nao se marcavam: so a zona. Riscar
+  // essas tarefas dizia que ninguem as fez, e nao e isso que se sabe. (29/Dez/2026)
+  var umaAUma = d.itens.some(function(i) { return i.frequencia === "visita" && feitos[i.id]; });
   var ajZona = {}; d.ajustes.forEach(function(a) { if (a.zona) ajZona[a.zona] = a; });
   var resZona = {}; d.resol.forEach(function(x) { if (x.zona) resZona[x.zona] = x; });
 
@@ -6373,7 +6344,7 @@ function VisitaDetalhe(props) {
     d.zonas.map(function(z) {
       var ini = abr[z.zona], fim = fec[z.zona], aj = ajZona[z.zona], res = resZona[z.zona];
       var dur = (ini && fim) ? Math.round((new Date(fim) - new Date(ini)) / 60000) : null;
-      var meus = d.itens.filter(function(i) { return i.zona === z.zona; });
+      var meus = d.itens.filter(function(i) { return i.zona === z.zona && (i.frequencia === "visita" ? (umaAUma && (feitos[i.id] || i.ativo !== false)) : !!feitos[i.id]); });
       var fechada = !!fim;
       var semRegisto = !ini && !fim && !aj;
       return React.createElement("div", {
@@ -6403,6 +6374,7 @@ function VisitaDetalhe(props) {
           return React.createElement("div", { key: i.id, style: { fontSize: 11.5, display: "flex", gap: 6, alignItems: "baseline" } },
             React.createElement("span", { style: { color: ok ? "#1F7A3D" : "#CBD5E1", fontWeight: 800 } }, ok ? "✓" : "✗"),
             React.createElement("span", { style: { color: ok ? "#475569" : "#94A3B8", textDecoration: ok ? "none" : "line-through" } }, i.tarefa),
+            ok ? React.createElement("span", { style: { color: "#2E6DA4", fontWeight: 700, whiteSpace: "nowrap" } }, (nomeEmp(feitos[i.id].funcionario_id) || "") + " " + hora(feitos[i.id].marcado_em)) : null,
             i.frequencia && i.frequencia !== "visita"
               ? React.createElement("span", { style: { color: "#94A3B8", fontSize: 10.5 } }, "\xB7 " + (PH_FREQ_LBL[i.frequencia] || i.frequencia)) : null);
         })) : null,
@@ -6978,7 +6950,7 @@ function PlanoHigienizacao(props) {
     setLoading(true);
     var r = await Promise.all([
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
-      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem")
+      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem,tarefa")
     ]);
     setZonas(r[0] || []);
     setItens(r[1] || []);
@@ -10046,7 +10018,7 @@ async function encolherFoto(file) {
 // ===== Copia de seguranca da base de dados =====
 // Le TODAS as tabelas, confere o numero de linhas contra o que a base diz ter, e so
 // depois diz que esta feita. Uma copia que falhe em silencio e pior do que nenhuma.
-const COPIA_LISTA_FIXA = ["elemento","elemento_tarefa","levantamento","levantamento_elemento","levantamento_zona","tipo_zona","tipo_zona_elemento","ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
+const COPIA_LISTA_FIXA = ["elemento","elemento_tarefa","levantamento","levantamento_elemento","levantamento_zona","checklist_notas","tipo_zona","tipo_zona_elemento","ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
 var SC_LALF_CACHE = "SC_LALF_CACHE_V1";
 // Ultimo aviso de marcacao recusada. Serve para nao encher o ecra de avisos
 // quando se marca ou desmarca uma zona inteira e o servidor recusa todos.
@@ -15171,6 +15143,26 @@ function Manager(props) {
   const [pedidosPendentesLista, setPedidosPendentesLista] = useState([]);
   const [ausenciasConfirmadas, setAusenciasConfirmadas] = useState([]);
   const [showChecklistAvisos, setShowChecklistAvisos] = useState(false);
+  const [notasCk, setNotasCk] = useState([]);
+  const [showNotasCk, setShowNotasCk] = useState(false);
+  const [aDecidirCk, setADecidirCk] = useState(null);
+  function lerNotasCk() {
+    ckLer("checklist_notas", "?select=*&decisao=is.null&tipo=neq.desfeita&order=criado_em.asc").then(async function(rows) {
+      if (!rows) return;
+      var ids = rows.map(function(n) { return n.servico_id; }).filter(function(x, i, a) { return a.indexOf(x) === i; });
+      var sv = ids.length ? (await ckLer("servicos", "?select=id,cn,date&id=in.(" + ids.join(",") + ")")) || [] : [];
+      var m = {}; sv.forEach(function(x) { m[x.id] = x; });
+      setNotasCk(rows.map(function(n) { return Object.assign({ servico: m[n.servico_id] || {} }, n); }));
+    });
+  }
+  async function decidirNotaCk(n, aceita) {
+    if (aDecidirCk) return;
+    setADecidirCk(n.id);
+    var r = await ckRpc("checklist_nota_decidir", { p_id: n.id, p_aceita: aceita });
+    setADecidirCk(null);
+    if (!r.ok) { window.alert("Não consegui guardar a decisão. Tenta outra vez." + (r.msg ? "\n\n" + r.msg : "")); return; }
+    setNotasCk(function(p) { return p.filter(function(x) { return x.id !== n.id; }); });
+  }
   const [showAusenciaAvisos, setShowAusenciaAvisos] = useState(false);
   const [nomesEmpMap, setNomesEmpMap] = useState({});
   const [ausenciasSemana, setAusenciasSemana] = useState([]);
@@ -15202,6 +15194,7 @@ function Manager(props) {
     const past60 = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 60));
     var _dow = (now.getDay() + 6) % 7;
     const semSegunda = localDateStr(now);
+    lerNotasCk();
     const semDomingo = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 13));
     const fimEstaSemana = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - _dow + 6));
     Promise.all([
@@ -15461,6 +15454,7 @@ function Manager(props) {
     var avisosChecklistLalf = ausenciasConfirmadas.filter(function(a) { return a.tipo === "checklist_lalf"; });
     if (avisosAusenciaEquipa.length > 0) lembretes.push({ cor: "#DC2626", icon: "\uD83D\uDC64", txt: avisosAusenciaEquipa.length + (avisosAusenciaEquipa.length === 1 ? " colaborador marcado como ausente" : " colaboradores marcados como ausentes") + " num servi\xE7o \u2014 ver", go: function() { setShowAusenciaAvisos(true); } });
     if (avisosChecklistLalf.length > 0) lembretes.push({ cor: "#EA580C", icon: "\uD83E\uDDF9", txt: avisosChecklistLalf.length + (avisosChecklistLalf.length === 1 ? " servi\xE7o terminado com checklist incompleta" : " servi\xE7os terminados com checklist incompleta") + " \u2014 ver", go: function() { setShowChecklistAvisos(true); } });
+    if (notasCk.length > 0) lembretes.push({ cor: "#2E6DA4", icon: "\uD83D\uDCDD", txt: notasCk.length + (notasCk.length === 1 ? " nota da equipa na checklist" : " notas da equipa na checklist") + " \u2014 decidir", go: function() { setShowNotasCk(true); } });
     if (lembretes.length === 0) return null;
     return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, borderLeft: "3px solid #F59E0B" }) },
       /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 10 } }, "\uD83D\uDD14 A precisar de ti"),
@@ -15503,7 +15497,30 @@ function Manager(props) {
         )
       )
     );
-  })(), showChecklistAvisos && (function() {
+  })(), showNotasCk && React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 600, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }, onClick: function() { setShowNotasCk(false); } },
+    React.createElement("div", { style: { background: "#fff", borderRadius: 18, width: "100%", maxWidth: 460, maxHeight: "85vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }, onClick: function(e) { e.stopPropagation(); } },
+      React.createElement("div", { style: { background: "#1A3A5C", borderRadius: "18px 18px 0 0", padding: "18px 22px", position: "relative" } },
+        React.createElement("button", { "aria-label": "Fechar", onClick: function() { setShowNotasCk(false); }, style: { position: "absolute", top: 12, right: 12, background: "rgba(255,255,255,0.2)", border: "none", borderRadius: "50%", width: 28, height: 28, color: "#fff", fontSize: 16, cursor: "pointer" } }, "\u2715"),
+        React.createElement("div", { style: { color: "#fff", fontWeight: 900, fontSize: 17 } }, "Notas da equipa na checklist"),
+        React.createElement("div", { style: { color: "rgba(255,255,255,0.85)", fontSize: 12, marginTop: 2 } }, "O nome no dossi\xEA s\xF3 muda se aceitares.")),
+      React.createElement("div", { style: { padding: "16px 20px" } },
+        notasCk.length === 0 ? React.createElement("div", { style: { textAlign: "center", color: "#64748B", padding: 20, fontSize: 13 } }, "Nada por decidir.") : notasCk.map(function(n) {
+          var nm = function(id) { return nomesEmpMap[id] ? String(nomesEmpMap[id]).split(" ")[0] : (id || "\u2014"); };
+          var diz = n.tipo === "quem_fez" ? (n.quem_fez === n.autor ? "diz que foi quem fez esta tarefa." : "diz que quem fez foi " + nm(n.quem_fez) + ".") : n.tipo === "nao_feita" ? "diz que esta tarefa n\xE3o estava feita." : "deixou uma nota.";
+          var efeito = n.tipo === "quem_fez" ? "Passar para " + nm(n.quem_fez) : n.tipo === "nao_feita" ? "Dar por n\xE3o feita" : null;
+          var b = { flex: 1, border: "none", borderRadius: 9, padding: "11px 8px", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", opacity: aDecidirCk ? 0.6 : 1 };
+          return React.createElement("div", { key: n.id, style: { border: "1.5px solid #CFDAE5", borderRadius: 12, padding: 15, marginBottom: 12 } },
+            React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, n.tarefa || "Tarefa"),
+            React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", marginTop: 2 } }, [n.servico.cn, n.zona, n.servico.date ? new Date(n.servico.date + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "short", day: "numeric", month: "short" }) : null].filter(Boolean).join(" \xB7 ")),
+            React.createElement("div", { style: { fontSize: 13.5, color: "#334155", lineHeight: 1.55, margin: "10px 0 0" } },
+              "Marcada por ", React.createElement("b", null, nm(n.marcado_por)), " \xE0s " + ckHora(n.marcado_em) + ". ", React.createElement("b", null, nm(n.autor)), " " + diz),
+            n.nota ? React.createElement("div", { style: { background: "#F8FAFC", borderRadius: 8, padding: "9px 11px", fontSize: 13, color: "#475569", marginTop: 8, fontStyle: "italic" } }, "\u201C" + n.nota + "\u201D") : null,
+            React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 12 } },
+              efeito ? [
+                React.createElement("button", { key: "s", disabled: !!aDecidirCk, onClick: function() { decidirNotaCk(n, true); }, style: Object.assign({}, b, { background: "#16803C", color: "#fff" }) }, efeito),
+                React.createElement("button", { key: "n", disabled: !!aDecidirCk, onClick: function() { decidirNotaCk(n, false); }, style: Object.assign({}, b, { background: "#F1F5F9", color: "#334155" }) }, "Fica como est\xE1")
+              ] : React.createElement("button", { disabled: !!aDecidirCk, onClick: function() { decidirNotaCk(n, true); }, style: Object.assign({}, b, { background: "#F1F5F9", color: "#334155" }) }, "Visto")));
+        })))), showChecklistAvisos && (function() {
     var avisos = ausenciasConfirmadas.filter(function(a) { return a.tipo === "checklist_lalf"; }).sort(function(a, b) { return (b.created_at || b.data || "") < (a.created_at || a.data || "") ? -1 : 1; });
     async function resolver(av) {
       try { await fetch(SUPABASE_URL + "/rest/v1/ausencias_confirmacao?id=eq." + encodeURIComponent(av.id), { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ resolvido: true }) }); } catch (e) { console.warn(e); }
@@ -16126,8 +16143,49 @@ function Employee(props) {
         if (lalfMap[z.client_id].indexOf(z.zona) === -1) lalfMap[z.client_id].push(z.zona);
       });
       setChecklistLalfMap(lalfMap);
+      setComPlano(__comPlano);
     });
   }, []);
+  const [comPlano, setComPlano] = useState({});
+  const [ckAberta, setCkAberta] = useState(null);
+  const [ckAAbrir, setCkAAbrir] = useState(null);
+  async function abrirChecklist(j) {
+    if (ckAAbrir) return;
+    setCkAAbrir(j.id);
+    var cid = encodeURIComponent(j.client_id);
+    var r = await Promise.all([
+      ckLer("servicos", "?select=id,client_id,cn,date,t1,t2,team,status,check_in,check_out,check_in_emp&id=eq." + encodeURIComponent(j.id)),
+      ckLer("plano_zonas", "?select=*&client_id=eq." + cid + "&ativo=is.true&order=ordem"),
+      ckLer("plano_higienizacao", "?select=*&client_id=eq." + cid + "&ativo=is.true&order=ordem,tarefa")
+    ]);
+    setCkAAbrir(null);
+    if (!r[0] || !r[0][0] || !r[1] || !r[2]) { window.alert("Não consegui abrir a checklist. Vê se tens rede e tenta outra vez."); return; }
+    var s = r[0][0];
+    setJobs(function(p) { return p.map(function(x) { return x.id === s.id ? Object.assign({}, x, s) : x; }); });
+    if (!s.check_in || s.check_out) { window.alert(s.check_out ? "Esta visita já terminou." : "Falta dar entrada no QR do cliente."); return; }
+    setCkAberta({ job: s, zonas: r[1], itens: r[2] });
+  }
+  // Quem nao picou tem de ver aparecer a visita sem ter de sair e voltar a entrar.
+  const ckEspera = jobs.filter(function(j) { return emp && (j.team || []).indexOf(emp.id) !== -1 && comPlano[j.client_id] && !j.check_out; }).map(function(j) { return j.id; }).join(",");
+  useEffect(function() {
+    if (phase !== "dash" || !ckEspera || ckAberta) return;
+    var ver = async function() {
+      if (document.hidden) return;
+      var rows = await ckLer("servicos", "?select=id,check_in,check_out,check_in_emp,status,team&id=in.(" + ckEspera + ")");
+      if (rows) setJobs(function(p) {
+        var mudou = false;
+        var n = p.map(function(x) {
+          var y = rows.filter(function(q) { return q.id === x.id; })[0];
+          if (!y || (y.check_in === x.check_in && y.check_out === x.check_out && y.status === x.status)) return x;
+          mudou = true; return Object.assign({}, x, y);
+        });
+        return mudou ? n : p;
+      });
+    };
+    var h = setInterval(ver, 20000);
+    document.addEventListener("visibilitychange", ver);
+    return function() { clearInterval(h); document.removeEventListener("visibilitychange", ver); };
+  }, [phase, ckEspera, !!ckAberta]);
   const [notasEmpPreload, setNotasEmpPreload] = useState([]);
   const [notasOp, setNotasOp] = useState([]);
   const [ausenciasEmp, setAusenciasEmp] = useState([]);
@@ -16673,7 +16731,9 @@ function Employee(props) {
   }
   const empPopup = popupEmpJob ? /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 500, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }, onClick: function() { setPopupEmpJob(null); } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 18, width: "100%", maxWidth: 420, maxHeight: "90vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }, onClick: function(e) { e.stopPropagation(); } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#1A3A5C", borderRadius: "18px 18px 0 0", padding: "18px 20px", position: "relative" } }, /* @__PURE__ */ React.createElement("button", { onClick: function() { setPopupEmpJob(null); }, style: { position: "absolute", top: 12, right: 12, background: "rgba(255,255,255,0.2)", border: "none", borderRadius: "50%", width: 28, height: 28, color: "#fff", fontSize: 16, cursor: "pointer" } }, "\u2715"), /* @__PURE__ */ React.createElement("div", { style: { color: "#fff", fontWeight: 900, fontSize: 18, marginBottom: 2 } }, popupEmpJob.cn), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.7)", fontSize: 12 } }, new Date(popupEmpJob.date + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long" })), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.9)", fontSize: 13, fontWeight: 700, marginTop: 2 } }, popupEmpJob.t1, " \u2014 ", popupEmpJob.t2)), /* @__PURE__ */ React.createElement("div", { style: { padding: "16px 20px" } }, popupEmpJob.addr && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", marginBottom: 8 } }, "\uD83D\uDCCD ", popupEmpJob.addr), popupEmpJob.tolerancia_minutos && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#F59E0B", fontWeight: 700, marginBottom: 8 } }, "\u23F0 Toler\xE2ncia de chegada: ", popupEmpJob.tolerancia_minutos, " min"), popupEmpJob.nota_interna && /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: "12px 14px", marginBottom: 10, borderLeft: "4px solid #2E6DA4" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#2E6DA4", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, "\uD83D\uDCCC Nota permanente"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#1A3A5C", lineHeight: 1.5 } }, popupEmpJob.nota_interna)), (popupEmpJob._notasProv || []).map(function(np, i) { return /* @__PURE__ */ React.createElement("div", { key: i, style: { background: "#FFF7ED", borderRadius: 10, padding: "12px 14px", marginBottom: 10, borderLeft: "4px solid #F59E0B" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#92400E", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, "\u26A0 Nota do cliente"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#78350F", lineHeight: 1.5 } }, np.nota)); }), popupEmpJob.notes && /* @__PURE__ */ React.createElement("div", { style: { background: "#F0FDF4", borderRadius: 10, padding: "12px 14px", marginBottom: 10, borderLeft: "4px solid #16A34A" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#15803D", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, "\uD83D\uDCCB Nota da gest\xE3o"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#14532D", lineHeight: 1.5 } }, popupEmpJob.notes)), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#F8FAFC", borderRadius: 10, padding: "10px", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#64748B", fontWeight: 700, textTransform: "uppercase" } }, "Entrada"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 800, color: popupEmpJob.check_in ? "#16A34A" : "#CBD5E1" } }, popupEmpJob.check_in || "--:--")), /* @__PURE__ */ React.createElement("div", { style: { background: "#F8FAFC", borderRadius: 10, padding: "10px", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#64748B", fontWeight: 700, textTransform: "uppercase" } }, "Sa\xEDda"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 800, color: popupEmpJob.check_out ? "#EF4444" : "#CBD5E1" } }, popupEmpJob.check_out || "--:--"))), /* @__PURE__ */ React.createElement("button", { onClick: function() { var j = popupEmpJob; setPopupEmpJob(null); setFotosJob(j); }, style: { width: "100%", background: (popupEmpJob.fotos || []).length > 0 ? "#EFF6FF" : "#fff", border: "1.5px solid " + ((popupEmpJob.fotos || []).length > 0 ? "#2E6DA4" : "#CBD5E1"), color: (popupEmpJob.fotos || []).length > 0 ? "#2E6DA4" : "#64748B", borderRadius: 10, padding: "11px", fontSize: 14, fontWeight: 700, cursor: "pointer", marginBottom: 10 } }, "\uD83D\uDCF7 Fotos", (popupEmpJob.fotos || []).length > 0 ? " (" + (popupEmpJob.fotos || []).length + ")" : " \u2014 carregar"), /* @__PURE__ */ React.createElement("button", { onClick: function() { setPopupEmpJob(null); }, style: { width: "100%", background: "#1A3A5C", border: "none", borderRadius: 10, padding: "12px", color: "#fff", fontSize: 14, fontWeight: 700, cursor: "pointer" } }, "Fechar")))) : null;
   if (!emp) return /* @__PURE__ */ React.createElement("div", { style: { minHeight: "100vh", background: "#F4F8FB" } });
-  return /* @__PURE__ */ React.createElement("div", { style: { minHeight: "100vh", background: "#F4F8FB" } }, empPopup, renderFotosPopup(), /* @__PURE__ */ React.createElement("div", { style: { background: "#1A3A5C", padding: "16px 20px 20px" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12 } }, /* @__PURE__ */ React.createElement(Av, { init: emp.av, size: 40, color: "#38B6D8" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { color: "#fff", fontWeight: 800, fontSize: 15 } }, "Ol\xE1, ", emp.name.split(" ")[0], "!"), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.45)", fontSize: 11 } }, emp.role))), /* @__PURE__ */ React.createElement("button", { onClick: function() {
+  return /* @__PURE__ */ React.createElement("div", { style: { minHeight: "100vh", background: "#F4F8FB" } }, empPopup, renderFotosPopup(),
+    ckAberta ? React.createElement("div", { style: { position: "fixed", inset: 0, background: "#EEF2F6", zIndex: 90, overflowY: "auto" } },
+      React.createElement(ChecklistPlano, { key: ckAberta.job.id, job: ckAberta.job, empId: emp.id, empsMap: empsMapTeam, zonasPlano: ckAberta.zonas, itens: ckAberta.itens, onSair: function() { setCkAberta(null); } })) : null, /* @__PURE__ */ React.createElement("div", { style: { background: "#1A3A5C", padding: "16px 20px 20px" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12 } }, /* @__PURE__ */ React.createElement(Av, { init: emp.av, size: 40, color: "#38B6D8" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { color: "#fff", fontWeight: 800, fontSize: 15 } }, "Ol\xE1, ", emp.name.split(" ")[0], "!"), /* @__PURE__ */ React.createElement("div", { style: { color: "rgba(255,255,255,0.45)", fontSize: 11 } }, emp.role))), /* @__PURE__ */ React.createElement("button", { onClick: function() {
     setPhase("login");
     setEmp(null);
     setSEmp(null);
@@ -16698,18 +16758,9 @@ function Employee(props) {
       badgeCount > 0 && /* @__PURE__ */ React.createElement("span", { style: { position: "absolute", top: -4, right: -4, background: "#EF4444", color: "#fff", borderRadius: "50%", width: 16, height: 16, fontSize: 9, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" } }, badgeCount)
     );
   })), dashTab === "hoje" && /* @__PURE__ */ React.createElement("div", null,
-    (function() {
-      // A checklist vive na pagina do local, atras do QR da parede, junto a picagem.
-      // Uma porta so: assim as horas de cada zona sao de quem la esteve. (8/Dez/2026)
-      if (true) return null;
-      var jobAtivo = (myJ || []).find(function(j) { return j.check_in && !j.check_out && checklistLalfMap[j.client_id] && Array.isArray(checklistLalfMap[j.client_id]); });
-      if (!jobAtivo) return null;
-      return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, borderLeft: "4px solid #2E6DA4" }) },
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", marginBottom: 2 } }, "Servi\xE7o a decorrer"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C", marginBottom: 12 } }, jobAtivo.cn),
-        /* @__PURE__ */ React.createElement(ChecklistLALF, { job: jobAtivo, zonas: checklistLalfMap[jobAtivo.client_id], empId: emp ? emp.id : null, empsMap: empsMapTeam })
-      );
-    })(),
+    // De 8 a 28 de Dezembro a checklist so abria no QR do local. Volta a abrir aqui
+    // para as duas pessoas da equipa, mas so entre a entrada e a saida: antes e
+    // depois disso o servidor recusa. O botao esta no cartao do servico. (29/Dez/2026)
     alertasRota.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#FEF3C7", border: "2px solid #F59E0B", borderRadius: 10, padding: "14px 16px", marginBottom: 16 } },
       /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 8 } },
         /* @__PURE__ */ React.createElement("span", { style: { fontSize: 22 } }, "\uD83D\uDD14"),
@@ -16768,7 +16819,12 @@ function Employee(props) {
           job.check_in && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 8 } },
             /* @__PURE__ */ React.createElement("div", { style: { background: "#DCFCE7", borderRadius: 6, padding: "3px 10px", fontSize: 11, fontWeight: 700, color: "#15803D" } }, "\u23F1 ", job.check_in),
             job.check_out && /* @__PURE__ */ React.createElement("div", { style: { background: "#FEE2E2", borderRadius: 6, padding: "3px 10px", fontSize: 11, fontWeight: 700, color: "#DC2626" } }, "\u23F9 ", job.check_out)
-          )
+          ),
+          comPlano[job.client_id] && !job.check_out && job.status !== "completed" ? (job.check_in
+            ? React.createElement("div", { style: { marginTop: 10 } },
+                job.check_in_emp && emp && job.check_in_emp !== emp.id ? React.createElement("div", { style: { fontSize: 12.5, color: "#5D7086", marginBottom: 8 } }, (empsMapTeam[job.check_in_emp] ? String(empsMapTeam[job.check_in_emp].name).split(" ")[0] : "Outra pessoa") + " deu entrada às " + job.check_in + ".") : null,
+                React.createElement("button", { onClick: function(e) { e.stopPropagation(); abrirChecklist(job); }, disabled: ckAAbrir === job.id, style: { width: "100%", background: "#143055", color: "#fff", border: "none", borderRadius: 10, padding: "14px", fontSize: 15, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" } }, ckAAbrir === job.id ? "A abrir…" : "Abrir checklist"))
+            : React.createElement("div", { style: { marginTop: 9, fontSize: 12.5, color: "#5D7086" } }, "A checklist abre aqui quando for dada a entrada.")) : null
         )
       );
     })
@@ -17190,9 +17246,15 @@ function ResolucaoZonas(props) {
         get("plano_ajustes?select=zona,motivo,nota,funcionario_id,criado_em&servico_id=eq." + sid + "&order=criado_em.asc"),
         get("checklist_lalf_marcacoes?select=zona,passo,marcado_em&servico_id=eq." + sid + "&feito=is.true"),
         get("plano_resolucoes?select=zona,decisao,nota,decidido_por,decidido_em&servico_id=eq." + sid + "&order=decidido_em.asc"),
-        get("plano_higienizacao?select=id,zona&client_id=eq." + cid + "&ativo=is.true")
+        get("plano_higienizacao?select=id,zona,frequencia,desde&client_id=eq." + cid + "&ativo=is.true"),
+        fetch(SUPABASE_URL + "/rest/v1/rpc/ultimas_por_item?p_client=" + cid, { headers: dbHeaders() }).then(function(x) { return x.ok ? x.json() : []; }).catch(function() { return []; })
       ]);
       if (!vivo) return;
+      // "Dar por feita" vale para o que era para fazer naquele dia. Marcar tambem as
+      // mensais que nao eram devidas punha no dossie trabalho que ninguem fez.
+      var ult = {};
+      (Array.isArray(r[5]) ? r[5] : []).forEach(function(x) { ult[x.plano_item_id] = x.ultima; });
+      r[4] = (r[4] || []).filter(function(i) { return i.frequencia === "visita" || !!phDevidaHoje(i, ult[i.id]); });
       setDados({ job: job, zonas: r[0] || [], ajustes: r[1] || [], marcas: r[2] || [], resolucoes: r[3] || [], itens: r[4] || [] });
     })();
     return function() { vivo = false; };
@@ -17248,7 +17310,10 @@ function ResolucaoZonas(props) {
         if (!quemLimpou) throw new Error("este servi\xE7o n\xE3o tem ningu\xE9m associado, por isso n\xE3o d\xE1 para dar a zona por feita");
         var marcas = [];
         if (!linha.fechada) marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "fecho", feito: true, funcionario_id: quemLimpou });
+        var jaMarcada = {};
+        (d.marcas || []).forEach(function(m) { jaMarcada[m.passo] = true; });
         linha.itens.forEach(function(it) {
+          if (jaMarcada["plano:" + it]) return;   // quem marcou, marcou: o nome nao se troca
           marcas.push({ servico_id: job.id, client_id: job.client_id, zona: linha.zona, passo: "plano:" + it, feito: true, funcionario_id: quemLimpou, plano_item_id: it });
         });
         for (var i = 0; i < marcas.length; i++) {
@@ -17406,6 +17471,56 @@ function phMinutos(ms) {
   return Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0");
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// A checklist a dois. Cada pessoa abre-a no seu telemovel e marca so o que fez.
+// Quem marca primeiro fica com a tarefa: a outra ja nao a pode marcar, so deixar
+// uma nota. Quem decide o empate e o servidor, nao o telemovel. (29/Dez/2026)
+// ─────────────────────────────────────────────────────────────────────────────
+var CK_RITMO_MS = 8000;
+function phPano(p) { return String(p || "").toLowerCase().replace("tnt", "TNT").replace("chicopee", "Chicopee").replace("mobelfast", "MobelFast"); }
+// Leitura directa, sem a memoria curta de 45 s: o que a colega marcou ha dez
+// segundos tem de aparecer. Devolve null quando falha, para nao se confundir
+// "nao consegui ler" com "nao ha nada marcado".
+async function ckLer(tabela, q) {
+  try {
+    var r = await fetch(SUPABASE_URL + "/rest/v1/" + tabela + q, { headers: dbHeaders() });
+    if (!r.ok) return null;
+    var d = await r.json();
+    return Array.isArray(d) ? d : null;
+  } catch (e) { return null; }
+}
+async function ckRpc(fn, args) {
+  try {
+    var r = await fetch(SUPABASE_URL + "/rest/v1/rpc/" + fn, { method: "POST", headers: dbHeaders(), body: JSON.stringify(args), scSilencioso: true });
+    var txt = await r.text(), d = null;
+    try { d = txt ? JSON.parse(txt) : null; } catch (e) {}
+    return { ok: r.ok, status: r.status, dados: d, msg: r.ok ? "" : String((d && d.message) || "") };
+  } catch (e) { return { ok: false, status: 0, dados: null, msg: "" }; }
+}
+function ckHora(iso) { try { return iso ? new Date(iso).toTimeString().slice(0, 5) : ""; } catch (e) { return ""; } }
+// So o primeiro nome. Se duas pessoas tiverem o mesmo, leva a inicial do ultimo.
+function ckNomes(lista) {
+  var pr = {}, out = {};
+  (lista || []).forEach(function(e) { var p = String(e.name || "").trim().split(/\s+/)[0]; pr[p] = (pr[p] || 0) + 1; });
+  (lista || []).forEach(function(e) {
+    var w = String(e.name || "").trim().split(/\s+/);
+    out[e.id] = w[0] ? (pr[w[0]] > 1 && w.length > 1 ? w[0] + " " + w[w.length - 1].charAt(0) + "." : w[0]) : e.id;
+  });
+  return out;
+}
+var CK_ERROS = {
+  "nao esta na equipa desta visita": "Não estás na equipa desta visita. Fala com a gerência.",
+  "falta dar entrada": "Falta dar entrada no QR do cliente.",
+  "a visita ja terminou": "Esta visita já terminou. Já não se pode mexer na checklist.",
+  "a zona ja esta fechada": "A zona já está fechada. Reabre-a primeiro.",
+  "ja deixaste uma nota aqui": "Já deixaste uma nota nesta tarefa.",
+  "so desfaz quem marcou": "Só quem marcou é que pode desfazer.",
+  "essa tarefa nao esta marcada": "Essa tarefa já não está marcada."
+};
+function ckAviso(r) {
+  window.alert(CK_ERROS[r.msg] || "Não consegui guardar isso. Vê se tens rede e tenta outra vez; se continuar, avisa a gerência.");
+}
+
 function ChecklistPlano(props) {
   const job = props.job;
   const empId = props.empId;
@@ -17422,35 +17537,101 @@ function ChecklistPlano(props) {
   const [minimizado, setMinimizado] = useState({});
   const [tick, setTick] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [notas, setNotas] = useState({});
+  const [notaForm, setNotaForm] = useState(null);
+  const [terminada, setTerminada] = useState(false);
+  const aEscrever = React.useRef(0);
+  const vivo = React.useRef(true);
+  const aplicadoAqui = React.useRef({});
+  const nPeriodicas = React.useRef(0);
+  const nomes = ckNomes(Object.keys(empsMap).map(function(k) { return empsMap[k]; }));
+  const colegas = (job.team || []).filter(function(id) { return id !== empId; });
 
   useEffect(function() {
     var h = setInterval(function() { setTick(function(t) { return t + 1; }); }, 10000);
     return function() { clearInterval(h); };
   }, []);
 
-  useEffect(function() {
-    Promise.all([
-      db.list("checklist_lalf_marcacoes", "?select=*&servico_id=eq." + encodeURIComponent(job.id)),
-      db.list("checklist_lalf_marcacoes", "?select=plano_item_id,passo,marcado_em&client_id=eq." + encodeURIComponent(job.client_id) + "&feito=is.true&plano_item_id=not.is.null&order=marcado_em.desc&limit=600"),
-      db.list("plano_ajustes", "?select=zona,motivo&servico_id=eq." + encodeURIComponent(job.id))
-    ]).then(function(r) {
-      var aj = {};
-      (r[2] || []).forEach(function(x) { if (x.zona) aj[x.zona] = x.motivo; });
-      setAjustados(aj);
-      var m = {};
-      (r[0] || []).forEach(function(x) { m[x.zona + "|" + x.passo] = { feito: x.feito, por: x.funcionario_id, em: x.marcado_em }; });
-      setMarcacoes(m);
-      var u = {};
+  // A ultima vez de cada tarefa periodica vem agregada do servidor. Pedir as
+  // ultimas 600 marcacoes deixou de servir: com as tarefas de cada visita a
+  // marcarem-se, isso passou a ser uma semana, e uma tarefa mensal feita ha
+  // vinte dias voltava a aparecer como devida. (29/Dez/2026)
+  async function lerUltimas() {
+    var u = {};
+    var ag = await ckRpc("ultimas_por_item", { p_client: String(job.client_id) });
+    if (ag.ok && Array.isArray(ag.dados)) {
+      ag.dados.forEach(function(x) { if (x && x.plano_item_id) u[x.plano_item_id] = x.ultima; });
+    } else {
+      var ids = itens.filter(function(i) { return i.frequencia !== "visita"; }).map(function(i) { return i.id; });
+      var rows = ids.length ? await ckLer("checklist_lalf_marcacoes", "?select=plano_item_id,passo,marcado_em&client_id=eq." + encodeURIComponent(job.client_id) + "&feito=is.true&plano_item_id=in.(" + ids.join(",") + ")&order=marcado_em.desc&limit=900") : [];
+      if (!rows) return;
       // So a marca "plano:" conta como cumprida. A "contacto:" e so o arranque do
       // cronometro — quem aplica o produto e nao termina nao fez a tarefa.
-      (r[1] || []).forEach(function(x) {
-        if (!x.plano_item_id) return;
-        if (String(x.passo || "").indexOf("plano:") !== 0) return;
+      rows.forEach(function(x) {
+        if (!x.plano_item_id || String(x.passo || "").indexOf("plano:") !== 0) return;
         if (!u[x.plano_item_id]) u[x.plano_item_id] = x.marcado_em;
       });
-      setUltimas(u);
-      setLoading(false);
+    }
+    if (vivo.current) setUltimas(u);
+  }
+  // Devolve as marcas acabadas de ler, ou null se nao conseguiu. Enquanto houver
+  // uma gravacao a meio nao se pinta por cima: senao a tarefa piscava.
+  async function sincronizar() {
+    var sid = encodeURIComponent(job.id);
+    var r = await Promise.all([
+      ckLer("checklist_lalf_marcacoes", "?select=zona,passo,feito,funcionario_id,marcado_em,plano_item_id&servico_id=eq." + sid),
+      ckLer("plano_ajustes", "?select=zona,motivo&servico_id=eq." + sid),
+      ckRpc("checklist_notas_visita", { p_servico: String(job.id), p_func: String(empId) }),
+      ckLer("servicos", "?select=check_out&id=eq." + sid)
+    ]);
+    if (!vivo.current) return null;
+    if (r[3] && r[3][0]) setTerminada(!!r[3][0].check_out);
+    if (r[1]) {
+      var aj = {};
+      r[1].forEach(function(x) { if (x.zona) aj[x.zona] = x.motivo; });
+      setAjustados(aj);
+    }
+    if (r[2].ok && Array.isArray(r[2].dados)) {
+      var nn = {};
+      r[2].dados.forEach(function(x) { (nn[x.plano_item_id] = nn[x.plano_item_id] || []).push(x); });
+      setNotas(nn);
+    }
+    if (!r[0]) return null;
+    var m = {}, per = 0;
+    r[0].forEach(function(x) {
+      var k = x.zona + "|" + x.passo;
+      if (m[k] && m[k].feito && !x.feito) return;
+      m[k] = { feito: x.feito, por: x.funcionario_id, em: x.marcado_em };
+      if (x.feito && x.plano_item_id && String(x.passo).indexOf("plano:") === 0) per++;
     });
+    if (aEscrever.current === 0) {
+      setMarcacoes(m);
+      // o cronometro do produto tambem e da visita, nao do telemovel
+      setContactos(function(p) {
+        var u = Object.assign({}, p);
+        r[0].forEach(function(x) {
+          if (x.feito && x.plano_item_id && String(x.passo).indexOf("contacto:") === 0 && !u[x.plano_item_id]) u[x.plano_item_id] = new Date(x.marcado_em).getTime();
+        });
+        return u;
+      });
+      // o ecra cheio da contagem so aparece a quem aplicou, na hora em que aplicou
+      setMinimizado(function(p) {
+        var u = Object.assign({}, p);
+        r[0].forEach(function(x) { if (x.feito && x.plano_item_id && String(x.passo).indexOf("contacto:") === 0 && u[x.plano_item_id] === undefined && !aplicadoAqui.current[x.plano_item_id]) u[x.plano_item_id] = true; });
+        return u;
+      });
+      if (per < nPeriodicas.current) lerUltimas();
+      nPeriodicas.current = per;
+    }
+    return m;
+  }
+  useEffect(function() {
+    vivo.current = true;
+    Promise.all([sincronizar(), lerUltimas()]).then(function() { if (vivo.current) setLoading(false); });
+    var h = setInterval(function() { if (!document.hidden) sincronizar(); }, CK_RITMO_MS);
+    var ver = function() { if (!document.hidden) sincronizar(); };
+    document.addEventListener("visibilitychange", ver);
+    return function() { vivo.current = false; clearInterval(h); document.removeEventListener("visibilitychange", ver); };
   }, [job.id]);
 
   function marcado(zona, passo) { var k = marcacoes[zona + "|" + passo]; return !!(k && k.feito); }
@@ -17458,12 +17639,72 @@ function ChecklistPlano(props) {
   function quem(zona, passo) {
     var k = marcacoes[zona + "|" + passo];
     if (!k || !k.por) return null;
-    return empsMap[k.por] ? String(empsMap[k.por].name).split(" ")[0] : null;
+    return nomes[k.por] || null;
+  }
+
+  function pintar(chave, v) {
+    setMarcacoes(function(p) { var u = Object.assign({}, p); if (v) u[chave] = v; else delete u[chave]; return u; });
+  }
+  // A tarefa e de quem a marca primeiro.
+  async function fazer(z, i) {
+    var chave = z.zona + "|plano:" + i.id, antes = marcacoes[chave];
+    if (antes && antes.feito) return;
+    aEscrever.current++;
+    pintar(chave, { feito: true, por: empId, em: new Date().toISOString() });
+    var r = await ckRpc("checklist_fazer", { p_servico: String(job.id), p_zona: z.zona, p_item: String(i.id), p_func: String(empId) });
+    aEscrever.current--;
+    if (r.status === 404) {
+      // a funcao nova ainda nao existe na base de dados: segue pelo caminho antigo
+      marcar(z.zona, "plano:" + i.id, true, i.id);
+      return;
+    }
+    if (!r.ok) { pintar(chave, antes); ckAviso(r); return; }
+    var d = r.dados || {};
+    pintar(chave, { feito: true, por: d.por || empId, em: d.em || new Date().toISOString() });
+    if (d.ok === false) window.alert((nomes[d.por] || "Outra pessoa") + " marcou esta tarefa às " + ckHora(d.em) + ", antes de ti.\n\nSe foste tu que a fizeste, carrega em «Deixar nota».");
+  }
+  async function desfazer(z, i) {
+    if (!window.confirm("Desfazer a tua marca em «" + i.tarefa + "»?\n\nA tarefa volta a ficar por fazer. Fica registado que a desfizeste.")) return;
+    var chave = z.zona + "|plano:" + i.id, antes = marcacoes[chave];
+    aEscrever.current++;
+    pintar(chave, null);
+    var r = await ckRpc("checklist_desfazer", { p_servico: String(job.id), p_item: String(i.id), p_func: String(empId) });
+    aEscrever.current--;
+    if (!r.ok) { pintar(chave, antes); ckAviso(r); return; }
+    if (i.frequencia !== "visita") lerUltimas();
+  }
+  async function guardarNota() {
+    var f = notaForm;
+    if (!f || !f.tipo || f.aGuardar) return;
+    setNotaForm(Object.assign({}, f, { aGuardar: true }));
+    var r = await ckRpc("checklist_nota", { p_servico: String(job.id), p_item: String(f.item.id), p_func: String(empId), p_tipo: f.tipo, p_quem: f.quem || null, p_nota: f.texto || null });
+    if (!r.ok) { setNotaForm(Object.assign({}, f, { aGuardar: false })); ckAviso(r); return; }
+    setNotaForm(null);
+    sincronizar();
+  }
+  // Abrir e fechar tambem sao de quem chega primeiro: le-se antes de escrever,
+  // senao a segunda pessoa mudava a hora a que a zona abriu.
+  async function abrirZona(z) {
+    setAberta(z.zona);
+    if (marcado(z.zona, "abertura") || terminada) return;
+    var m = await sincronizar();
+    var k = m && m[z.zona + "|abertura"];
+    if (!(k && k.feito)) marcar(z.zona, "abertura", true);
+  }
+  async function fecharZona(z, faltam) {
+    if (faltam.length && !window.confirm((faltam.length === 1 ? "Falta 1 tarefa por marcar:" : "Faltam " + faltam.length + " tarefas por marcar:")
+      + "\n\n" + faltam.map(function(i) { return "• " + i.tarefa; }).join("\n")
+      + "\n\nSe fechares agora, ficam registadas como não feitas. Fechar a zona na mesma?")) return;
+    setAberta(null);
+    var m = await sincronizar();
+    var k = m && m[z.zona + "|fecho"];
+    if (!(k && k.feito)) marcar(z.zona, "fecho", true);
   }
 
   async function marcar(zona, passo, estado, planoItemId) {
     var chave = zona + "|" + passo;
     var antes = marcacoes[chave];
+    aEscrever.current++;
     setMarcacoes(function(p) {
       var u = Object.assign({}, p);
       u[chave] = { feito: !!estado, por: empId, em: new Date().toISOString() };
@@ -17488,6 +17729,7 @@ function ChecklistPlano(props) {
         window.alert("Não consegui guardar isso. Tenta outra vez; se continuar, avisa a gerência.");
       }
     }
+    aEscrever.current--;
   }
 
   async function enviarAjuste(motivo, nota, zona) {
@@ -17517,6 +17759,8 @@ function ChecklistPlano(props) {
   var extrasDe = function(z) {
     return itensDa(z).map(function(i) {
       if (i.frequencia === "visita") return null;
+      // Feita nesta visita continua a vista, para as duas saberem que esta feita.
+      if (marcado(z.zona, "plano:" + i.id)) return { item: i, estado: { atraso: false, dias: 0 } };
       var d = phDevidaHoje(i, ultimas[i.id]);
       return d ? { item: i, estado: d } : null;
     }).filter(Boolean);
@@ -17578,6 +17822,87 @@ function ChecklistPlano(props) {
         React.createElement("button", { style: btnS, onClick: function() { setAjuste(null); } }, "Cancelar")));
   }
 
+  // ── deixar nota ──
+  if (notaForm) {
+    var ni = notaForm.item, nk = marcacoes[notaForm.zona + "|plano:" + ni.id] || {};
+    var opcoes = [];
+    if (nk.por !== empId) opcoes.push(["quem_fez", empId, "Fui eu que fiz"]);
+    colegas.filter(function(c) { return c !== nk.por; }).forEach(function(c) { opcoes.push(["quem_fez", c, "Quem fez foi " + (nomes[c] || c)]); });
+    if (nk.por !== empId) opcoes.push(["nao_feita", null, "Ainda não está feita"]);
+    opcoes.push(["outra", null, "Outra coisa"]);
+    var podeN = notaForm.tipo && (notaForm.tipo !== "outra" || (notaForm.texto || "").trim());
+    return React.createElement("div", { style: ecra },
+      React.createElement("div", { style: cab },
+        React.createElement("b", { style: cabT }, "Deixar nota"),
+        React.createElement("span", { style: cabS }, notaForm.zona + (nomes[empId] ? " · " + nomes[empId] : ""))),
+      React.createElement("div", { style: corpo },
+        React.createElement("div", { style: { background: "#fff", borderRadius: 12, border: "1.5px solid #E4EAF1", padding: 16 } },
+          React.createElement("div", { style: { fontSize: 16, fontWeight: 700, color: "#143055" } }, ni.tarefa),
+          React.createElement("div", { style: { fontSize: 13.5, color: "#5D7086", margin: "4px 0 14px" } },
+            nk.por === empId ? "Marcada por ti às " + ckHora(nk.em) + "." : "Marcada por " + (nomes[nk.por] || "outra pessoa") + " às " + ckHora(nk.em) + "."),
+          opcoes.map(function(o) {
+            var on = notaForm.tipo === o[0] && (notaForm.quem || null) === o[1];
+            return React.createElement("button", { key: o[0] + (o[1] || ""), "aria-pressed": on, onClick: function() { setNotaForm(Object.assign({}, notaForm, { tipo: o[0], quem: o[1] })); },
+              style: { display: "block", width: "100%", textAlign: "left", background: on ? "#F0F6FC" : "#fff", border: "1.5px solid " + (on ? "#143055" : "#CFDAE5"), borderRadius: 10, padding: "14px", fontSize: 15, fontWeight: 700, color: on ? "#143055" : "#44576D", marginBottom: 8, cursor: "pointer", fontFamily: "inherit" } }, o[2]);
+          }),
+          React.createElement("textarea", { value: notaForm.texto || "", rows: 3, maxLength: 300, "aria-label": "O que aconteceu", placeholder: "O que aconteceu" + (notaForm.tipo === "outra" ? "" : " (opcional)"),
+            style: { width: "100%", padding: "12px 13px", border: "1.5px solid #CFDAE5", borderRadius: 10, fontSize: 15, fontFamily: "inherit", boxSizing: "border-box", resize: "vertical" },
+            onChange: function(e) { setNotaForm(Object.assign({}, notaForm, { texto: e.target.value })); } })),
+        React.createElement("button", { style: podeN && !notaForm.aGuardar ? btnP : btnOff, disabled: !podeN || notaForm.aGuardar, onClick: guardarNota }, notaForm.aGuardar ? "A guardar…" : "Guardar nota"),
+        React.createElement("button", { style: btnS, onClick: function() { setNotaForm(null); } }, "Cancelar"),
+        React.createElement("div", { style: sub }, "A marca não se apaga. A nota fica ao lado, com o teu nome e a hora, e é a gerência que decide.")));
+  }
+
+  // Uma tarefa: por fazer, minha, ou de outra pessoa (bloqueada).
+  function linhaTarefa(z, i, ultima, extra) {
+    var k = marcacoes[z.zona + "|plano:" + i.id];
+    var feito = !!(k && k.feito), minha = feito && k.por === empId;
+    var fechada = marcado(z.zona, "fecho"), parada = terminada || fechada;
+    var temNota = (notas[i.id] || []).some(function(n) { return n.autor === empId; });
+    var link = { background: "none", border: "none", padding: "9px 2px 2px 12px", fontSize: 13, fontWeight: 700, color: "#2E6DA4", cursor: "pointer", fontFamily: "inherit" };
+    var selo = { display: "inline-flex", alignItems: "center", gap: 7, borderRadius: 10, padding: "11px 13px", fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" };
+    var botao = { background: "#143055", color: "#fff", border: "none", borderRadius: 10, padding: "14px 16px", minWidth: 92, fontSize: 14.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" };
+    var espera = i.tempo_contacto_min && !feito ? contactos[i.id] : null;
+    var falta = espera ? i.tempo_contacto_min * 60000 - (Date.now() - espera) : 0;
+    var direita;
+    if (feito) {
+      direita = React.createElement("div", { style: { textAlign: "right", flexShrink: 0 } },
+        minha
+          ? React.createElement("div", { style: Object.assign({}, selo, { background: "#EAF6EC", color: "#14532D" }) }, "✓ Eu · " + ckHora(k.em))
+          : React.createElement("div", { style: Object.assign({}, selo, { background: "#F1F5F9", color: "#44576D" }) },
+              React.createElement("svg", { width: 11, height: 13, viewBox: "0 0 12 14", "aria-label": "bloqueada" },
+                React.createElement("rect", { x: 1, y: 6, width: 10, height: 7, rx: 1.5, fill: "#44576D" }),
+                React.createElement("path", { d: "M3 6V4a3 3 0 0 1 6 0v2", fill: "none", stroke: "#44576D", strokeWidth: 1.6 })),
+              (nomes[k.por] || "Outra pessoa") + " · " + ckHora(k.em)),
+        terminada ? null : React.createElement("div", null,
+          minha && !fechada ? React.createElement("button", { style: link, onClick: function() { desfazer(z, i); } }, "Desfazer") : null,
+          temNota ? React.createElement("span", { style: { display: "inline-block", fontSize: 12.5, fontWeight: 700, color: "#8A6A2F", padding: "9px 2px 2px 12px" } }, "Nota enviada")
+            : (minha && !colegas.length) ? null
+            : React.createElement("button", { style: link, onClick: function() { setNotaForm({ zona: z.zona, item: i, tipo: null, quem: null, texto: "" }); } }, minha ? "Nota" : "Deixar nota")));
+    } else if (parada) {
+      direita = React.createElement("div", { style: Object.assign({}, selo, { background: "#FFF5E8", color: "#8F5208" }) }, "por marcar");
+    } else if (i.tempo_contacto_min && !espera) {
+      direita = React.createElement("button", { style: botao, onClick: function() {
+        aplicadoAqui.current[i.id] = true;
+        setContactos(function(p) { var u = Object.assign({}, p); u[i.id] = Date.now(); return u; });
+        marcar(z.zona, "contacto:" + i.id, true, i.id);
+      } }, "Apliquei", React.createElement("div", { style: { fontSize: 11.5, fontWeight: 500, color: "#C5D3E3", marginTop: 2 } }, i.tempo_contacto_min + " min a actuar"));
+    } else if (espera && falta > 0) {
+      direita = React.createElement("div", { style: Object.assign({}, selo, { background: "#F1F5F9", color: "#44576D" }) }, "a actuar · " + Math.ceil(falta / 60000) + " min");
+    } else {
+      direita = React.createElement("button", { style: botao, onClick: function() { fazer(z, i); } }, "Fiz eu");
+    }
+    return React.createElement("div", { key: i.id, style: { display: "flex", alignItems: "center", gap: 11, padding: "12px 14px", borderBottom: ultima ? "none" : "1px solid #EEF2F6" } },
+      React.createElement("div", { style: { flex: 1, minWidth: 0 } },
+        extra ? React.createElement("div", { style: { fontSize: 11, fontWeight: 800, letterSpacing: .8, marginBottom: 4, color: feito ? "#1F7A3D" : (extra.atraso ? "#9B2C2C" : "#8F5208") } },
+          feito ? "FEITO HOJE" : (extra.atraso ? "EM ATRASO" : "HOJE TAMBÉM")) : null,
+        React.createElement("div", { style: { fontSize: 15, fontWeight: 700, color: "#334155", lineHeight: 1.35 } }, i.tarefa),
+        React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", marginTop: 2, lineHeight: 1.4 } },
+          [i.produto, i.dose, i.pano ? ("pano " + phPano(i.pano)) : null].filter(Boolean).join(" · ")),
+        i.nota ? React.createElement("div", { style: { fontSize: 12.5, color: "#8A6A2F", marginTop: 4, lineHeight: 1.45 } }, i.nota) : null),
+      direita);
+  }
+
   // ── zona aberta ──
   if (aberta) {
     var z = zonasPlano.filter(function(x) { return x.zona === aberta; })[0];
@@ -17588,6 +17913,7 @@ function ChecklistPlano(props) {
     var pct = previsto > 0 ? Math.min(100, Math.round(decorrido / (previsto * 60000) * 100)) : 0;
     var extras = extrasDe(z);
     var rotina = rotinaDe(z);
+    var faltam = rotina.concat(extras.map(function(e) { return e.item; })).filter(function(i) { return !marcado(z.zona, "plano:" + i.id); });
 
     // cronometro a contar: ecra proprio, como na maqueta
     var aContar = null;
@@ -17619,7 +17945,7 @@ function ChecklistPlano(props) {
                 React.createElement("button", { style: btnOff, disabled: true }, "Fechar zona"),
                 React.createElement("div", { style: sub }, "Mandaste recado nesta zona — ela fica por fazer. A gerência resolve."))
             : React.createElement("div", null,
-                React.createElement("button", { style: btnS, onClick: function() { marcar(z.zona, "fecho", true); setAberta(null); } }, "Fechar zona"),
+                React.createElement("button", { style: btnS, onClick: function() { fecharZona(z, faltam); } }, "Fechar zona"),
                 React.createElement("div", { style: sub }, "Se fechares a zona agora, a tarefa fica por marcar e volta no próximo dia."))));
     }
 
@@ -17627,7 +17953,7 @@ function ChecklistPlano(props) {
       React.createElement("div", { style: cab },
         React.createElement("b", { style: cabT }, z.zona),
         React.createElement("span", { style: cabS },
-          [(job.cn || ""), abertaEm ? ("aberta às " + new Date(abertaEm).toTimeString().slice(0, 5)) : null].filter(Boolean).join(" · "))),
+          [(job.cn || ""), abertaEm ? ("aberta às " + new Date(abertaEm).toTimeString().slice(0, 5)) : null, nomes[empId] || null].filter(Boolean).join(" · "))),
       React.createElement("div", { style: corpo },
         previsto > 0 ? React.createElement("div", { style: { background: "#fff", borderRadius: 12, padding: "13px 15px", marginBottom: 12 } },
           React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, color: "#44576D", marginBottom: 9 } },
@@ -17662,46 +17988,16 @@ function ChecklistPlano(props) {
         z.instrucao ? React.createElement("div", { style: { background: "#fff", borderRadius: 12, padding: "14px 16px", fontSize: 14.5, lineHeight: 1.6, color: "#36495E", marginBottom: 12 } }, z.instrucao) : null,
 
         rotina.length ? React.createElement("div", { style: { background: "#fff", border: "1.5px solid #E4EAF1", borderRadius: 12, overflow: "hidden", marginBottom: 12 } },
-          React.createElement("div", { style: { background: "#F8FAFC", padding: "11px 15px", fontSize: 11, fontWeight: 800, letterSpacing: 1.3, color: "#8496A8", borderBottom: "1px solid #EEF2F6" } },
-            "A ROTINA DESTA ZONA · " + rotina.length + (rotina.length === 1 ? " PASSO" : " PASSOS")),
-          rotina.map(function(i, k) {
-            return React.createElement("div", { key: i.id, style: { display: "flex", gap: 11, padding: "11px 15px", borderBottom: k === rotina.length - 1 ? "none" : "1px solid #F4F7FA", alignItems: "flex-start" } },
-              React.createElement("div", { style: { width: 20, height: 20, borderRadius: "50%", background: "#EEF2F6", color: "#7B8A9C", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 } }, String(k + 1)),
-              React.createElement("div", { style: { flex: 1, minWidth: 0 } },
-                React.createElement("div", { style: { fontSize: 14.5, color: "#334155", fontWeight: 600, lineHeight: 1.35 } }, i.tarefa),
-                React.createElement("div", { style: { fontSize: 12.5, color: "#94A3B8", marginTop: 2 } },
-                  [i.pano ? ("pano " + i.pano.toLowerCase()) : null, i.produto, i.dose, i.nota].filter(Boolean).join(" · ") || "—")));
-          })) : null,
+          rotina.map(function(i, k) { return linhaTarefa(z, i, k === rotina.length - 1, null); })) : null,
 
         extras.map(function(e) {
-          var i = e.item;
-          var feito = marcado(z.zona, "plano:" + i.id);
-          var vermelho = e.estado.atraso && !feito;
-          return React.createElement("div", {
-            key: i.id,
-            style: { background: feito ? "#F4FAF5" : (vermelho ? "#FFF1F1" : "#FFF5E8"), border: "2px solid " + (feito ? "#D4EBD8" : (vermelho ? "#E08A8A" : "#E8A33D")), borderRadius: 12, padding: "14px 15px", marginBottom: 10 }
-          },
-            React.createElement("div", { style: { fontSize: 11.5, fontWeight: 800, letterSpacing: 1.3, color: feito ? "#1F7A3D" : (vermelho ? "#9B2C2C" : "#B06D12"), marginBottom: 7 } },
-              feito ? "FEITO HOJE" : (vermelho ? "EM ATRASO" : "HOJE TAMBÉM")),
-            React.createElement("div", { style: { fontSize: 15.5, fontWeight: 700, color: "#143055", lineHeight: 1.4 } }, i.tarefa),
-            React.createElement("div", { style: { fontSize: 12.5, color: "#7B8A9C", marginTop: 3 } },
-              [i.produto, i.dose, i.pano ? ("pano " + i.pano.toLowerCase()) : null, i.tempo_contacto_min ? (i.tempo_contacto_min + " min de contacto") : null].filter(Boolean).join(" · ")),
-            i.nota ? React.createElement("div", { style: { fontSize: 12.5, color: "#8A6A2F", marginTop: 5, lineHeight: 1.5 } }, i.nota) : null,
-            feito ? null : React.createElement("button", {
-              style: { width: "100%", marginTop: 11, background: i.tempo_contacto_min ? "#143055" : "#1F7A3D", color: "#fff", border: "none", borderRadius: 11, padding: "14px", fontSize: 15, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" },
-              onClick: function() {
-                if (i.tempo_contacto_min) {
-                  setContactos(function(p) { var u = Object.assign({}, p); u[i.id] = Date.now(); return u; });
-                  marcar(z.zona, "contacto:" + i.id, true, i.id);
-                } else {
-                  marcar(z.zona, "plano:" + i.id, true, i.id);
-                }
-              }
-            }, i.tempo_contacto_min ? ("Apliquei o " + (i.produto || "produto")) : "Feito",
-               i.tempo_contacto_min ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, color: "#9DB3CC", marginTop: 3 } }, "começa a contar os " + i.tempo_contacto_min + " minutos") : null));
+          var feito = marcado(z.zona, "plano:" + e.item.id), vermelho = e.estado.atraso && !feito;
+          return React.createElement("div", { key: e.item.id, style: { background: feito ? "#F4FAF5" : (vermelho ? "#FFF1F1" : "#FFF5E8"), border: "2px solid " + (feito ? "#D4EBD8" : (vermelho ? "#E08A8A" : "#E8A33D")), borderRadius: 12, marginBottom: 10 } },
+            linhaTarefa(z, e.item, true, e.estado));
         }),
 
-        zonaTrancada(z.zona)
+        terminada ? React.createElement("div", { style: sub }, "Esta visita já terminou. Já não se pode mexer na checklist.") : null,
+        terminada ? null :         zonaTrancada(z.zona)
           ? React.createElement("div", null,
               React.createElement("button", { style: btnOff, disabled: true }, "Fechar zona",
                 React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 4 } }, "recado enviado: " + (PH_MOTIVO_LBL[ajustados[z.zona]] || ajustados[z.zona]))),
@@ -17711,14 +18007,9 @@ function ChecklistPlano(props) {
               React.createElement("button", { style: Object.assign({}, btnS, { borderColor: "#C6B088", color: "#8A6A2F" }), onClick: function() { reabrirZona(z.zona); } }, "Reabrir zona"),
               React.createElement("div", { style: sub }, "Esta zona já está fechada. Reabre só se a fechaste sem querer — fica registado que foi reaberta."))
           : React.createElement("button", {
-              style: btnP,
-              onClick: function() {
-                var porMarcar = extras.filter(function(e) { return !marcado(z.zona, "plano:" + e.item.id); });
-                if (porMarcar.length && !window.confirm("Ainda há " + porMarcar.length + (porMarcar.length === 1 ? " tarefa de hoje por marcar." : " tarefas de hoje por marcar.") + "\n\nFechar a zona na mesma?")) return;
-                marcar(z.zona, "fecho", true);
-                setAberta(null);
-              }
-            }, "Fechar zona"),
+              style: faltam.length ? Object.assign({}, btnP, { background: "#E4EAF1", color: "#5D7086" }) : btnP,
+              onClick: function() { fecharZona(z, faltam); }
+            }, "Fechar zona", faltam.length ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 500, marginTop: 3 } }, faltam.length === 1 ? "falta 1 tarefa" : "faltam " + faltam.length + " tarefas") : null),
         React.createElement("button", { style: btnS, onClick: function() { setAberta(null); } }, "Voltar às zonas"),
         React.createElement("button", { style: btnA, onClick: function() { setAjuste({ zona: z.zona }); } }, "Alguma coisa não deu?  Pedir ajuste")));
   }
@@ -17734,6 +18025,8 @@ function ChecklistPlano(props) {
         var fechada = marcado(z.zona, "fecho");
         var abertaJa = marcado(z.zona, "abertura") && !fechada;
         var nExtras = extrasDe(z).length;
+        var todas = rotinaDe(z).concat(extrasDe(z).map(function(e) { return e.item; }));
+        var jaFeitas = todas.filter(function(i) { return marcado(z.zona, "plano:" + i.id); }).length;
         var ini = quando(z.zona, "abertura"), fim = quando(z.zona, "fecho");
         var gastou = (ini && fim) ? phMinutos(new Date(fim).getTime() - new Date(ini).getTime()) : null;
         var selo = null;
@@ -17742,7 +18035,7 @@ function ChecklistPlano(props) {
         }
         return React.createElement("div", {
           key: z.id || z.zona,
-          onClick: function() { if (!marcado(z.zona, "abertura")) marcar(z.zona, "abertura", true); setAberta(z.zona); },
+          onClick: function() { abrirZona(z); },
           style: {
             background: fechada ? "#F4FAF5" : "#fff", cursor: "pointer",
             border: (abertaJa ? 2.5 : 1.5) + "px solid " + (abertaJa ? "#143055" : (fechada ? "#D4EBD8" : "#E4EAF1")),
@@ -17754,7 +18047,7 @@ function ChecklistPlano(props) {
             React.createElement("div", { style: { fontSize: 12.5, color: "#94A3B8", marginTop: 3 } },
               fechada ? ("feita" + (gastou ? " em " + gastou : "") + (quem(z.zona, "fecho") ? " · " + quem(z.zona, "fecho") : ""))
                       : (ajustados[z.zona] ? ("por fazer · " + (PH_MOTIVO_LBL[ajustados[z.zona]] || ajustados[z.zona]))
-                      : (abertaJa ? ("aberta às " + (ini ? new Date(ini).toTimeString().slice(0, 5) : "")) : "por fazer"))),
+                      : (abertaJa ? ("aberta às " + (ini ? new Date(ini).toTimeString().slice(0, 5) : "") + (todas.length ? " · " + jaFeitas + " de " + todas.length + " tarefas" : "")) : "por fazer"))),
             selo ? React.createElement("span", { style: { display: "inline-block", marginTop: 5, fontSize: 11, fontWeight: 800, color: "#1F7A3D", background: "#E4F3E6", borderRadius: 7, padding: "4px 9px" } }, selo) : null),
           (nExtras && !fechada) ? React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: "#B06D12", background: "#FFF5E8", borderRadius: 7, padding: "5px 9px" } }, "+" + nExtras) : null,
           z.minutos ? React.createElement("span", { style: { fontSize: 12.5, fontWeight: 700, color: fechada ? "#1F7A3D" : "#7B8A9C", background: fechada ? "#E4F3E6" : "#F1F5F9", borderRadius: 7, padding: "5px 10px" } }, fechada ? "✓" : (z.minutos + " min")) : null,
@@ -17767,6 +18060,10 @@ function ChecklistPlano(props) {
           : React.createElement("span", null, "Faltam ", React.createElement("b", { style: { color: "#143055" } }, porFazer.length + (porFazer.length === 1 ? " zona" : " zonas")),
               minutosQueFaltam ? React.createElement("span", null, " · cerca de ", React.createElement("b", { style: { color: "#143055" } }, phMinutos(minutosQueFaltam * 60000))) : null)),
 
+      terminada ? React.createElement("div", { style: Object.assign({}, sub, { fontWeight: 700 }) }, "Esta visita já terminou.") : null,
+      props.onSair ? React.createElement("div", null,
+        React.createElement("button", { style: btnS, onClick: props.onSair }, "Voltar aos meus serviços"),
+        terminada ? null : React.createElement("div", { style: sub }, "A saída pica-se no QR do cliente, no telemóvel de quem deu a entrada.")) : null,
       onTerminar ? React.createElement("button", {
         style: porResolver.length === 0 ? Object.assign({}, btnP, { background: "#16A34A" }) : btnOff,
         disabled: porResolver.length !== 0,
@@ -17798,7 +18095,7 @@ function ChecklistLALF(props) {
   useEffect(function() {
     Promise.all([
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(job.client_id) + "&ativo=is.true&order=ordem"),
-      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(job.client_id) + "&ativo=is.true&order=ordem")
+      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(job.client_id) + "&ativo=is.true&order=ordem,tarefa")
     ]).then(function(r) { setPlano({ zonas: r[0] || [], itens: r[1] || [] }); });
   }, [job.client_id]);
   useEffect(function() {
@@ -17969,7 +18266,7 @@ function PortalPlano(props) {
     var ini = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-01";
     Promise.all([
       db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
-      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem"),
+      db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem,tarefa"),
       db.list("checklist_lalf_marcacoes", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&feito=is.true&order=marcado_em.desc&limit=800"),
       db.list("servicos", "?select=id,date,check_in,check_out,status&client_id=eq." + encodeURIComponent(clientId) + "&date=gte." + ini + "&order=date"),
       // A ultima data de cada tarefa vem agregada da base de dados: as marcacoes
@@ -18403,7 +18700,7 @@ function ClientPortal(props) {
       db.list("funcionarios", "?select=id,name"),
       db.list("plano_zonas", "?select=client_id,zona&ativo=is.true&order=ordem"),
       clientId ? db.list("plano_zonas", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem") : Promise.resolve([]),
-      clientId ? db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem") : Promise.resolve([])
+      clientId ? db.list("plano_higienizacao", "?select=*&client_id=eq." + encodeURIComponent(clientId) + "&ativo=is.true&order=ordem,tarefa") : Promise.resolve([])
     ]).then(function(results) {
       setPlanoCliente({ zonas: results[5] || [], itens: results[6] || [] });
       const rows = phFiltraAgora(results[0], hojeStr);
