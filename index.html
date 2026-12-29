@@ -641,7 +641,7 @@ function diasComSubsidioAlim(emp, absData, refDate) {
   var feriados = feriadosUteisNoMes(refDate);
   var ausencias = 0;
   var mStart = new Date(refDate.getFullYear(), refDate.getMonth(), 1);
-  var mEnd = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0);
+  var mEnd = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0, 23, 59, 59);
   (absData || []).forEach(function(a) {
     if (a.funcionario_id !== emp.id || !a.data_inicio) return;
     var ini = new Date(a.data_inicio + "T12:00:00");
@@ -674,7 +674,7 @@ function calcDiasUteisMes(refDate) {
 function diasAusenciaMes(emp, absData, refDate) {
   var ausenciasEmp = absData.filter(function(a) { return a.funcionario_id === emp.id; });
   var monthStart = new Date(refDate.getFullYear(), refDate.getMonth(), 1);
-  var monthEnd = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0);
+  var monthEnd = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0, 23, 59, 59);
   var dias = 0;
   ausenciasEmp.forEach(function(a) {
     var start = new Date((a.data_inicio || "") + "T12:00:00");
@@ -790,7 +790,7 @@ function calcCustoColaboradorMes(emp, rhData, absData, monthJobs, refDate, ajust
   var horasDiaEmp = parseFloat(rh.horas_dia) || 8;
   var temAusenciaPenalizante = false;
   var monthStart2 = new Date(refDate.getFullYear(), refDate.getMonth(), 1);
-  var monthEnd2 = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0);
+  var monthEnd2 = new Date(refDate.getFullYear(), refDate.getMonth() + 1, 0, 23, 59, 59);
   ausenciasEmp.forEach(function(a) {
     var start = new Date((a.data_inicio || "") + "T12:00:00");
     var end = new Date((a.data_fim || a.data_inicio || "") + "T12:00:00");
@@ -802,6 +802,9 @@ function calcCustoColaboradorMes(emp, rhData, absData, monthJobs, refDate, ajust
       if (d.getDay() !== 0 && d.getDay() !== 6) dias++;
       d.setDate(d.getDate() + 1);
     }
+    // De outro mes, nao conta neste. Sem isto, as horas de uma falta parcial de
+    // Novembro voltavam a ser descontadas em Dezembro. (29/Dez/2026)
+    if (!(Math.max(start, monthStart2) <= Math.min(end, monthEnd2))) return;
     if (tipoAus.indexOf("falta") !== -1) {
       diasFalta += dias;
       // Horas faltadas: parcial = horas marcadas nesse dia; dia inteiro = dias × horas/dia da ficha
@@ -1274,7 +1277,7 @@ function Finance() {
       db.list("funcionarios_rh", "?select=*"),
       db.list("funcionarios", "?select=*"),
       db.list("ausencias", "?select=*&data_inicio=lte." + monthEnd + "&or=(data_fim.gte." + yearStart + ",data_fim.is.null)"),
-      db.list("ausencias", "?select=*&data_fim=gte." + sixMonthsAgo),
+      db.list("ausencias", "?select=*&or=(data_fim.gte." + sixMonthsAgo + ",and(data_fim.is.null,data_inicio.gte." + sixMonthsAgo + "))"),
       db.list("cash_config", "?select=*&order=data_inicio.desc&limit=1"),
       db.list("cash_movimentos", "?select=*&order=data.desc"),
       db.list("metas_financeiras", "?select=*&order=created_at.desc"),
@@ -8683,7 +8686,10 @@ function Employees(props) {
       db.list("ausencias", "?select=*&data_inicio=lte." + monthEnd + "&or=(data_fim.gte." + monthStart + ",data_fim.is.null)&order=funcionario_id"),
       soContrato ? db.list("funcionarios_rh", "?select=funcionario_id,tipo_contrato") : Promise.resolve([])
     ]);
-    const rows = res[0];
+    // Uma falta de um so dia fica sem data de fim. A base devolvia essas todas, de
+    // qualquer mes, como se ainda estivessem abertas. (29/Dez/2026)
+    const rows = (res[0] || []).filter(function(a) { return (a.data_fim || a.data_inicio) >= monthStart; })
+      .sort(function(a, b) { return a.data_inicio < b.data_inicio ? -1 : a.data_inicio > b.data_inicio ? 1 : 0; });
     const rhMap = {};
     (res[1] || []).forEach(function(r) { rhMap[r.funcionario_id] = r.tipo_contrato; });
     const byFunc = {};
@@ -13778,7 +13784,7 @@ function RelatorioMensal() {
       if (tipoA.indexOf("falta") === -1) return;
       var ini = new Date(a.data_inicio + "T12:00:00");
       var fimA = new Date((a.data_fim || a.data_inicio) + "T12:00:00");
-      var mIni = new Date(ano, mes, 1), mFim = new Date(ano, mes + 1, 0);
+      var mIni = new Date(ano, mes, 1), mFim = new Date(ano, mes + 1, 0, 23, 59, 59);
       if (ini < mIni) ini = new Date(mIni);
       if (fimA > mFim) fimA = new Date(mFim);
       var d = new Date(ini), conta = 0;
