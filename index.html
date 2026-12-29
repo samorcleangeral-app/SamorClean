@@ -6282,6 +6282,14 @@ async function phDossieMes(cliente, mes, emps) {
   // ── zona a zona ──
   var nPer = 0, haZonaSo = null, haSemHora = false;
   servicos.forEach(function(s) { Object.keys(V[s.id].itens).forEach(function(id) { if (itemPorId[id] && itemPorId[id].frequencia !== "visita") nPer++; }); });
+  // Quando vai sempre uma pessoa so, o nome diz-se uma vez por zona e por dia.
+  // Repeti-lo em cada tarefa nao acrescenta nada. (29/Dez/2026)
+  var umaSo = servicos.every(function(s) {
+    var v = V[s.id], q = {};
+    Object.keys(v.itens).forEach(function(id) { q[v.itens[id].funcionario_id] = true; });
+    Object.keys(v.por).forEach(function(z) { if (v.por[z]) q[v.por[z]] = true; });
+    return (s.team || []).length <= 1 && Object.keys(q).length <= 1;
+  });
   var folhas = zonas.map(function(z) {
     var ro = rotinaDa(z.zona).filter(function(i) { return i.ativo !== false || servicos.some(function(s) { return V[s.id].porTarefa && V[s.id].itens[i.id]; }); });
     var pe = periodicasDa(z.zona);
@@ -6304,6 +6312,28 @@ async function phDossieMes(cliente, mes, emps) {
       linhas.push(dados);
     });
     var comum = zonas.filter(function(o) { return juntas[o.zona] && juntas[o.zona] * 2 >= comHora; }).map(function(o) { return o.zona; });
+    function semRegisto(v) { return v.res[z.zona] === "nao_aplicava" ? "não se aplicava nesse dia" : v.aj[z.zona] ? "não foi feita: " + (PH_MOTIVO_LBL[v.aj[z.zona]] || "outro motivo") : v.res[z.zona] === "nao_feita" ? "não foi feita" : "sem registo"; }
+    function horasDe(l) { return l.t ? (l.t.a ? ckHora(l.a) + "–" : "até ") + ckHora(l.f) : l.f ? "<em>sem hora</em>" : ckHora(l.a) + " <em>aberta</em>"; }
+    function cartaoSo() {
+      var h = ro.length ? '<div class="em">' + ro.map(function(i) { var c = comoSeFaz(i); return "<div>" + esc(titulo(i.tarefa)) + (c ? "<i>" + esc(c) + "</i>" : "") + "</div>"; }).join("") + "</div>" : "";
+      h += '<table class="fo so"><colgroup><col style="width:44px"><col style="width:74px"><col style="width:84px"><col>' + (temPer ? '<col style="width:38%">' : "") + '</colgroup><thead><tr><th>Dia</th><th>Horas</th><th>Responsável</th><th>Tarefas de cada visita</th>' + (temPer ? '<th class="pp">Também nesse dia</th>' : "") + "</tr></thead><tbody>";
+      linhas.forEach(function(l) {
+        var v = l.v;
+        h += "<tr><td><b>" + diaLbl(l.s.date) + "</b></td>";
+        if (!l.f && !l.a) { h += '<td class="sr" colspan="' + (temPer ? 4 : 3) + '">' + esc(semRegisto(v)) + "</td></tr>"; return; }
+        var meus = ro.filter(function(i) { return !(i.desde && String(i.desde).slice(0, 10) > l.s.date) && !(i.ativo === false && i.ate && String(i.ate).slice(0, 10) <= l.s.date); });
+        var nao = meus.filter(function(i) { return !v.itens[i.id]; }), txt;
+        if (!v.porTarefa && nao.length === meus.length) {
+          if (l.f && (!haZonaSo || l.s.date > haZonaSo)) haZonaSo = l.s.date;
+          txt = l.f ? "zona feita" : '<em class="nf">zona aberta e não fechada</em>';
+        } else txt = !nao.length ? "todas feitas" : (meus.length - nao.length) + " de " + meus.length + ' <em class="nf">· não feita' + (nao.length > 1 ? "s" : "") + ": " + esc(nao.map(function(i) { return titulo(i.tarefa); }).join(", ")) + "</em>";
+        var quem = v.por[z.zona] || (l.s.team || [])[0] || l.s.check_in_emp;
+        h += '<td class="hr">' + horasDe(l) + "</td><td>" + esc(nome1(quem) || "—") + "</td><td>" + txt + "</td>";
+        if (temPer) h += '<td class="pp">' + pe.filter(function(i) { return v.itens[i.id]; }).map(function(i) { return esc(titulo(i.tarefa)); }).join("<br>") + "</td>";
+        h += "</tr>";
+      });
+      return h + "</tbody></table>";
+    }
     // Mais de 12 tarefas nao cabem numa folha ao alto: parte-se em dois quadros.
     var partes = [], tam = ro.length > 12 ? Math.ceil(ro.length / Math.ceil(ro.length / 12)) : Math.max(ro.length, 1);
     for (var q = 0; q < Math.max(ro.length, 1); q += tam) partes.push(ro.slice(q, q + tam));
@@ -6321,10 +6351,10 @@ async function phDossieMes(cliente, mes, emps) {
         var v = l.v;
         h += "<tr><td><b>" + diaLbl(l.s.date) + "</b></td>";
         if (!l.f && !l.a) {
-          var mot = v.res[z.zona] === "nao_aplicava" ? "não se aplicava nesse dia" : v.aj[z.zona] ? "não foi feita: " + (PH_MOTIVO_LBL[v.aj[z.zona]] || "outro motivo") : v.res[z.zona] === "nao_feita" ? "não foi feita" : "sem registo";
+          var mot = semRegisto(v);
           h += '<td class="sr" colspan="' + (nc + 1 + (ult ? 1 : 0)) + '">' + esc(mot) + "</td></tr>"; return;
         }
-        h += '<td class="hr">' + (l.t ? (l.t.a ? ckHora(l.a) + "–" : "até ") + ckHora(l.f) : l.f ? "<em>sem hora</em>" : ckHora(l.a) + " <em>aberta</em>") + "</td>";
+        h += '<td class="hr">' + horasDe(l) + "</td>";
         var temNomes = cols.some(function(i) { return v.itens[i.id]; });
         if (!v.porTarefa && !temNomes) {
           if (l.f && (!haZonaSo || l.s.date > haZonaSo)) haZonaSo = l.s.date;
@@ -6347,7 +6377,7 @@ async function phDossieMes(cliente, mes, emps) {
     var inf = [String(PH_DIAS_LBL[z.dias] || z.dias || "").toLowerCase(), z.pavimento && z.pavimento !== "A confirmar" ? z.pavimento : null, comum.length ? "ao mesmo tempo que " + comum.join(", ") : null].filter(Boolean).join(" · ");
     return '<div class="zc"><div class="zh"><b>' + esc(z.zona) + "</b><span>" + esc(inf) + "</span><em" + (c.certo && c.n < c.p ? ' class="fa"' : "") + ">"
       + c.n + (c.certo ? " de " + c.p : "") + (c.n === 1 && !c.certo ? " visita" : " visitas") + "</em></div>"
-      + (linhas.length ? tabelas : '<p class="sr">Sem registos neste período.</p>') + "</div>";
+      + (linhas.length ? (umaSo ? cartaoSo() : tabelas) : '<p class="sr">Sem registos neste período.</p>') + "</div>";
   }).join("");
 
   // ── produtos ──
@@ -6382,12 +6412,13 @@ async function phDossieMes(cliente, mes, emps) {
     + ".av{background:#F4F8FB;border-radius:7px;padding:10px 12px;margin-top:15px;color:#3C5068;break-inside:avoid}.avq{background:#FEF2F2;color:#7F1D1D}.avp{background:#FFF5E8;color:#7A4A06}.sig{display:grid;grid-template-columns:1fr 1fr;gap:34px;margin-top:38px;break-inside:avoid}.sig div{border-top:1px solid #9FADBC;padding-top:6px;color:#5D7086}"
     + ".dg{display:grid;grid-template-columns:repeat(3,1fr);grid-auto-flow:column;column-gap:22px}.d{display:flex;gap:8px;padding:2px 0;border-bottom:1px solid #F1F5F9}.d b{width:40px;color:#143055}.d span{flex:1;color:#5D7086}.d strong{color:#143055}.d.w span{color:#9A5B00}"
     + ".zc{border:1px solid #CFDAE5;border-radius:7px;padding:8px 11px;margin-bottom:7px;break-inside:avoid}.zh{display:flex;gap:10px;align-items:baseline;border-bottom:1px solid #E6EDF4;padding-bottom:5px;margin-bottom:6px}.zh b{font-size:11.5px;color:#143055;white-space:nowrap}.zh span{color:#5D7086;flex:1}.zh em{color:#1F7A3D;font-weight:700;white-space:nowrap}.zh em.fa{color:#9A5B00}"
-    + ".fo{width:100%;border-collapse:collapse;table-layout:fixed}.fo+.fo{margin-top:12px}.fo th{font-size:7.6px;line-height:1.25;text-align:left;vertical-align:bottom;color:#143055;padding:0 3px 4px 0;border-bottom:1.5px solid #143055;overflow-wrap:break-word}.fo th i{display:block;font-weight:400;color:#5D7086;font-size:7px}.fo.largo th{font-size:7.1px}.fo td{padding:3px 3px 3px 0;border-bottom:1px solid #EAF0F5;font-size:9.2px;line-height:1.25;overflow-wrap:break-word}.fo tbody tr:nth-child(odd) td{background:#FAFCFD}.fo td b{color:#143055}.hr{color:#3C5068;white-space:nowrap}.fo.largo td.nf{font-size:7.8px}.hr em,.nf{color:#9A5B00}.sr{color:#9A5B00;font-weight:700}.zs{color:#5D7086}.fo .pp{font-size:8px;color:#3C5068;padding-left:4px}"
+    + ".fo{width:100%;border-collapse:collapse;table-layout:fixed}.fo+.fo{margin-top:12px}.fo th{font-size:7.6px;line-height:1.25;text-align:left;vertical-align:bottom;color:#143055;padding:0 3px 4px 0;border-bottom:1.5px solid #143055;overflow-wrap:break-word}.fo th i{display:block;font-weight:400;color:#5D7086;font-size:7px}.fo.largo th{font-size:7.1px}.fo td{padding:3px 3px 3px 0;border-bottom:1px solid #EAF0F5;font-size:9.2px;line-height:1.25;overflow-wrap:break-word}.fo tbody tr:nth-child(odd) td{background:#FAFCFD}.fo td b{color:#143055}.hr{color:#3C5068;white-space:nowrap}.fo.largo td.nf{font-size:7.8px}.hr em,.nf{color:#9A5B00}.sr{color:#9A5B00;font-weight:700}.zs{color:#5D7086}.em{display:grid;grid-template-columns:repeat(4,1fr);gap:4px 12px;margin-bottom:8px}.em div{font-size:8.6px;font-weight:700;color:#143055;line-height:1.3}.em i{display:block;font-weight:400;color:#5D7086;font-size:7.8px}.fo.so th{font-size:8.2px}.fo.so td{padding-top:1.7px;padding-bottom:1.7px;line-height:1.25}.fo.so .pp{font-size:9px}.fo .pp{font-size:8px;color:#3C5068;padding-left:4px}"
     + ".pr{width:100%;border-collapse:collapse}.pr th{text-align:left;font-size:8px;color:#143055;border-bottom:1.5px solid #143055;padding:0 6px 4px 0}.pr td{padding:4px 6px 4px 0;border-bottom:1px solid #EAF0F5;color:#3C5068}.pr .dia{font-weight:700;color:#143055;white-space:nowrap}.pr tr{break-inside:avoid}.nat{font-size:8.2px;font-weight:700;border-radius:4px;padding:2px 6px;white-space:nowrap;background:#EEF2F7;color:#475B70}.nat.pc{background:#FFF0D6;color:#7A4A06}.nat.cl{background:#E8F0FB;color:#1D4ED8}.nat.ac{background:#FDECEC;color:#B3261E}.nat.al{background:#F1EDFB;color:#5B3FA8}";
 
   var leitura = "As horas são as do registo que a equipa faz no telemóvel, no local. Quando duas ou mais zonas são limpas ao mesmo tempo, as horas são as do conjunto e aparecem em cada uma delas."
-    + (servicos.some(function(s) { return V[s.id].porTarefa; }) ? " Em cada tarefa, está o nome de quem a fez." : "")
-    + (haZonaSo ? " Até " + new Date(haZonaSo + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long" }) + " registava-se a zona, e não cada tarefa: nesses dias está o nome de quem registou a zona." : "")
+    + (servicos.some(function(s) { return V[s.id].porTarefa; }) ? (umaSo ? "" : " Em cada tarefa, está o nome de quem a fez.") : "")
+    + (umaSo ? " Em cada zona está o nome da pessoa responsável nesse dia." : "")
+    + (haZonaSo ? " Até " + new Date(haZonaSo + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long" }) + " registava-se a zona, e não cada tarefa: " + (umaSo ? "nesses dias aparece só «zona feita»." : "nesses dias está o nome de quem registou a zona.") : "")
     + (haSemHora ? " Um registo feito depois de a visita fechar aparece como «sem hora»." : "");
 
   var html = '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Registo de Higienização — ' + nome + " — " + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
@@ -6399,7 +6430,7 @@ async function phDossieMes(cliente, mes, emps) {
     + "<h2>As visitas<small>entrada, saída, equipa e duração</small></h2>" + visitas
     + '<div class="av"><b>Como se lê este documento.</b> ' + esc(leitura) + "</div>"
     + '<div class="sig"><div><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência</div><div><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>'
-    + (zonas.length ? '<h2 class="nb">Zona a zona<small>o que se fez, quem fez, em que dias e a que horas</small></h2>' + folhas : "")
+    + (zonas.length ? '<h2 class="nb">Zona a zona<small>o que se faz, em que dias, a que horas e por quem</small></h2>' + folhas : "")
     + (prodRows ? '<h2>Produtos usados neste espaço</h2><table class="pr"><tr><th style="width:150px">Produto</th><th style="width:120px">Natureza</th><th>Composição</th></tr>' + prodRows + "</table>" : "")
     + (temCloro ? '<div class="av avq"><b>Regra de segurança química.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? " As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido." : "") + "</div>" : "")
     + (semFicha.length ? '<div class="av avp"><b>Por classificar:</b> ' + esc(semFicha.sort().join(", ")) + ".</div>" : "")
@@ -17776,6 +17807,25 @@ function ChecklistPlano(props) {
     pintar(chave, { feito: true, por: d.por || empId, em: d.em || new Date().toISOString() });
     if (d.ok === false) window.alert((nomes[d.por] || "Outra pessoa") + " marcou esta tarefa às " + ckHora(d.em) + ", antes de ti.\n\nSe foste tu que a fizeste, carrega em «Deixar nota».");
   }
+  // So quando vai uma pessoa: as tarefas de cada visita de uma vez. As periodicas e as
+  // que tem tempo de contacto ficam sempre uma a uma. (29/Dez/2026)
+  async function fazerTudo(z, lista) {
+    if (aEscrever.current) return;
+    aEscrever.current++;
+    lista.forEach(function(i) { pintar(z.zona + "|plano:" + i.id, { feito: true, por: empId, em: new Date().toISOString() }); });
+    for (var n = 0; n < lista.length; n++) {
+      var i = lista[n], chave = z.zona + "|plano:" + i.id;
+      var r = await ckRpc("checklist_fazer", { p_servico: String(job.id), p_zona: z.zona, p_item: String(i.id), p_func: String(empId) });
+      if (r.status === 404) { await marcar(z.zona, "plano:" + i.id, true, i.id); continue; }
+      if (!r.ok) {
+        lista.slice(n).forEach(function(x) { pintar(z.zona + "|plano:" + x.id, null); });
+        ckAviso(r);
+        break;
+      }
+      if (r.dados) pintar(chave, { feito: true, por: r.dados.por || empId, em: r.dados.em });
+    }
+    aEscrever.current--;
+  }
   async function desfazer(z, i) {
     if (!window.confirm("Desfazer a tua marca em «" + i.tarefa + "»?\n\nA tarefa volta a ficar por fazer. Fica registado que a desfizeste.")) return;
     var chave = z.zona + "|plano:" + i.id, antes = marcacoes[chave];
@@ -18102,6 +18152,11 @@ function ChecklistPlano(props) {
 
         rotina.length ? React.createElement("div", { style: { background: "#fff", border: "1.5px solid #E4EAF1", borderRadius: 12, overflow: "hidden", marginBottom: 12 } },
           rotina.map(function(i, k) { return linhaTarefa(z, i, k === rotina.length - 1, null); })) : null,
+        (function() {
+          var r1 = rotina.filter(function(i) { return !i.tempo_contacto_min && !marcado(z.zona, "plano:" + i.id); });
+          if (colegas.length || terminada || marcado(z.zona, "fecho") || r1.length < 2) return null;
+          return React.createElement("button", { style: Object.assign({}, btnS, { marginBottom: 12, color: "#143055", borderColor: "#143055", fontWeight: 800 }), onClick: function() { fazerTudo(z, r1); } }, r1.length === rotina.length ? "Fiz tudo nesta zona" : "Fiz as outras " + r1.length);
+        })(),
 
         extras.map(function(e) {
           var feito = marcado(z.zona, "plano:" + e.item.id), vermelho = e.estado.atraso && !feito;
