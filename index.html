@@ -975,10 +975,10 @@ function calcDadosProdColab(emp, ctx) {
   var svcDatas = ctx.svcDatas || {};
   var avsCli = (ctx.avaliacoes || []).filter(function(a) {
     if (a.funcionario_id !== emp.id) return false;
-    // A avalia\xE7\xE3o conta para o m\xEAs do SERVI\xC7O (quando o trabalho foi feito), n\xE3o do dia em que se carregou nas estrelas.
-    // Avaliar em Novembro um servi\xE7o de Outubro conta para Outubro.
+    // Conta para o m\xEAs se o servi\xE7o E a avalia\xE7\xE3o forem desse m\xEAs. Uma avalia\xE7\xE3o atrasada
+    // j\xE1 n\xE3o mexe num pr\xE9mio fechado: \xE9 a mesma regra do Ranking. (31/Out e 29/Dez/2026)
     var ds = svcDatas[a.servico_id];
-    if (ds) return ds.slice(0, 7) === mesYM;
+    if (ds) return ds.slice(0, 7) === mesYM && localDateStr(new Date(a.created_at)).slice(0, 7) === mesYM;
     // Sem data de servi\xE7o conhecida, recorre-se \xE0 data de lan\xE7amento.
     return (a.created_at || "").slice(0, 7) === mesYM;
   }).map(function(a) { return a.stars || 0; });
@@ -1048,6 +1048,120 @@ function consumoMaterialPorMes(movs) {
     mapa[k] += (x.tipo === "ajuste" ? -v : v);
   });
   return mapa;
+}
+// "Inactivo e inactivo para tudo", mas ate ao ultimo dia faz parte do historico.
+// O ultimo dia vive em funcionarios_rh (fechada a gestao). semData diz o que fazer
+// com quem ainda nao tem esse dia registado. (29/Dez/2026)
+function colabNoMes(emp, rhArr, ym, semData) {
+  if (!emp || emp.ativo !== false) return true;
+  var rh = (rhArr || []).find(function(r) { return r.funcionario_id === emp.id; });
+  if (rh && rh.ultimo_dia) return String(rh.ultimo_dia).slice(0, 7) >= ym;
+  return !!semData;
+}
+function ausenciaValida(a, emp, rhArr) {
+  if (!emp || emp.ativo !== false) return true;
+  var rh = (rhArr || []).find(function(r) { return r.funcionario_id === emp.id; });
+  return !!(rh && rh.ultimo_dia && a.data_inicio <= String(rh.ultimo_dia).slice(0, 10));
+}
+async function construirMapaMes(soContrato, ym) {
+  function esc(x) { return String(x == null ? "" : x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+  var ano = parseInt(ym.slice(0, 4), 10), m0 = parseInt(ym.slice(5, 7), 10) - 1;
+  var ini = ym + "-01", fim = localDateStr(new Date(ano, m0 + 1, 0)), hoje = localDateStr();
+  var emCurso = hoje >= ini && hoje <= fim, refDate = new Date(ano, m0, 15);
+  var proximo = localDateStr(new Date(ano, m0 + 1, 1)), tras = localDateStr(new Date(ano, m0 - 3, 1));
+  async function ler(t, q) {     // um mapa com metade dos dados e pior do que nenhum
+    var d = await ckLer(t, q);
+    if (d === null) throw new Error("Falhou a leitura de \xAB" + t + "\xBB.");
+    return d;
+  }
+  var r = await Promise.all([
+    ler("funcionarios", "?select=*&order=name"),
+    ler("funcionarios_rh", "?select=*"),
+    ler("ausencias", "?select=*&data_inicio=lte." + fim + "&order=data_inicio&limit=100000"),
+    ler("servicos", "?select=*&date=gte." + ini + "&date=lte." + fim + "&status=eq.completed&limit=100000"),
+    ler("clientes", "?select=id,tolerancia_minutos,excluir_financeiro&limit=100000"),
+    ler("avaliacoes", "?select=stars,funcionario_id,servico_id,created_at&created_at=gte." + tras + "&limit=100000"),
+    ler("servicos", "?select=id,date&date=gte." + tras + "&date=lte." + fim + "&limit=100000"),
+    ler("avaliacoes_mensais", "?select=funcionario_id,mes,nota_final&mes=eq." + ym),
+    ler("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + ini + "&created_at=lt." + proximo + "&limit=100000"),
+    ler("premio_assiduidade_opcional", "?select=*&ano=eq." + ano + "&mes=eq." + (m0 + 1)),
+    ler("esquecimentos_anulados", "?select=*&limit=100000")
+  ]);
+  var emps = r[0], rh = r[1], tol = {}, conta = {}, datas = {}, override = {}, anS = {}, anA = {};
+  r[4].forEach(function(c) { if (c.excluir_financeiro !== true) conta[c.id] = true; if (c.tolerancia_minutos != null) tol[c.id] = c.tolerancia_minutos; });
+  var jobs = r[3].filter(function(j) { return conta[j.client_id]; });
+  r[6].forEach(function(s) { datas[s.id] = s.date; });
+  r[9].forEach(function(p) { override[p.funcionario_id] = parseFloat(p.valor) || 0; });
+  r[10].forEach(function(a) {
+    if (a.tipo_picagem === "armazem") anA[a.funcionario_id + "|" + a.dia_ref] = a.motivo || "x";
+    else anS[a.funcionario_id + "|" + a.servico_id + "|" + a.tipo_picagem] = a.motivo || "x";
+  });
+  var doMes = r[2].filter(function(a) { return (a.data_fim || a.data_inicio) >= ini; });
+  function eur(v) { return v.toLocaleString("pt-PT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " \u20AC"; }
+  function hm(min) { var h = Math.floor(min / 60), m = Math.round(min % 60); return h && m ? h + " h " + m + " min" : h ? h + " h" : m + " min"; }
+  function dias(n, extra) { return n + (n === 1 ? " dia" : " dias") + (extra && n > 1 ? " " + extra : ""); }
+  function curto(iso) { return parseInt(iso.slice(8, 10), 10) + " " + new Date(iso + "T12:00:00").toLocaleDateString("pt-PT", { month: "short" }).replace(".", ""); }
+  function medir(a) {
+    var tipo = (a.tipo || "Aus\xEAncia"), t = tipo.toLowerCase();
+    var i = a.data_inicio < ini ? ini : a.data_inicio, f = (a.data_fim || a.data_inicio) > fim ? fim : (a.data_fim || a.data_inicio);
+    if (a.parcial && a.hora_inicio && a.hora_fim) {
+      var mn = Math.round(horasReais(a.hora_inicio, a.hora_fim) * 60);
+      return { i: i, f: f, min: mn, n: 0, txt: String(a.hora_inicio).slice(0, 5) + "\u2013" + String(a.hora_fim).slice(0, 5) + " \xB7 " + hm(mn) };
+    }
+    var seg = 0, ut = 0, d = new Date(i + "T12:00:00"), e = new Date(f + "T12:00:00");
+    while (d <= e) { seg++; if (d.getDay() !== 0 && d.getDay() !== 6 && !isFeriado(localDateStr(d))) ut++; d.setDate(d.getDate() + 1); }
+    if (t.indexOf("baixa") !== -1) return { i: i, f: f, min: 0, n: seg, txt: dias(seg, "seguidos") };
+    if (seg === 1) return { i: i, f: f, min: 0, n: 1, txt: "dia inteiro" };
+    return { i: i, f: f, min: 0, n: ut, txt: dias(ut, "\xFAteis") };
+  }
+  var linhas = [], porClassificar = 0, semNota = 0, detalhe = [];
+  emps.forEach(function(e) {
+    var ficha = rh.find(function(x) { return x.funcionario_id === e.id; });
+    var minhas = doMes.filter(function(a) { return a.funcionario_id === e.id && (e.ativo !== false || !ficha || !ficha.ultimo_dia || ausenciaValida(a, e, rh)); });
+    var trabalhou = jobs.some(function(j) { return (j.team || []).indexOf(e.id) !== -1; });
+    if (!colabNoMes(e, rh, ym, trabalhou || minhas.length > 0)) return;
+    if (!ficha && !minhas.length) return;                                   // sem ficha de RH nao ha nada a processar
+    if (!emCurso && !trabalhou && !minhas.length) return;                     // ainda nao estava ca
+    var rv = !!ficha && ficha.tipo_contrato === "Recibo Verde";
+    if (soContrato && rv) return;
+    var res = {}, ordem = [];
+    minhas.forEach(function(a) {
+      var m = medir(a), t = (a.tipo || "Aus\xEAncia"), k = t.toLowerCase().indexOf("falta") !== -1 ? "Faltas" : t;
+      if (!res[k]) { res[k] = { n: 0, min: 0 }; ordem.push(k); }
+      res[k].n += m.n; res[k].min += m.min;
+      var aberta = t === "Falta" && !rv;
+      if (aberta) porClassificar++;
+      detalhe.push({ i: m.i, nome: e.name, h: "<tr><td>" + (m.i === m.f ? curto(m.i) : m.i.slice(0, 7) === m.f.slice(0, 7) ? parseInt(m.i.slice(8), 10) + " a " + curto(m.f) : curto(m.i) + " a " + curto(m.f)) + "</td><td><b>" + esc(e.name) + "</b></td><td>" + (aberta ? '<span class="w">Falta por classificar</span>' : esc(t)) + '</td><td class="r">' + esc(m.txt) + "</td></tr>" });
+    });
+    var aus = ordem.map(function(k) { return esc(k) + ": " + [res[k].n ? dias(res[k].n) : null, res[k].min ? hm(res[k].min) : null].filter(Boolean).join(" e "); }).join("<br>") || "Sem aus\xEAncias";
+    var dp = calcDadosProdColab(e, { avaliacoes: r[5], avaliacoesMensais: r[7], svcDatas: datas, picagensArm: r[8], monthJobs: jobs, mesYM: ym, anuladosArm: anA });
+    var c = calcCustoColaboradorMes(e, rh, r[2], jobs, refDate, {}, override, dp, anS, tol);
+    var p = calcPremioProdutividade(dp.avsClientes, dp.notaMensal), nA = dp.avsClientes.length;
+    var assid = c.premioOverride != null ? c.premioOverride : (c.premioAuto || 0);
+    var porque = c.premioOverride != null ? "definido pela gest\xE3o" : assid > 0 ? "" : !ficha || !c.premioBase ? "n\xE3o tem este pr\xE9mio" : c.premioMotivo === "faltas" ? "tem faltas" : c.premioMotivo === "aus\xEAncia" ? "esteve ausente" : (c.premioMotivo || "");
+    if (p.precisaAvaliar) semNota++;
+    linhas.push({ rv: rv, prod: p.premio, assid: assid, h: "<tr><td><b>" + esc(e.name) + "</b>" + (e.ativo === false && ficha && ficha.ultimo_dia ? "<i>at\xE9 " + curto(String(ficha.ultimo_dia).slice(0, 10)) + "</i>" : "") + "</td><td>" + aus + "</td><td><b>"
+      + (p.nota != null ? p.nota.toFixed(1).replace(".", ",") : "\u2014") + "</b><i>" + (p.origem === "clientes" ? nA + " avalia\xE7\xF5es de clientes" : p.origem === "gestao" ? "nota da gest\xE3o" : nA ? "s\xF3 " + nA + (nA === 1 ? " avalia\xE7\xE3o" : " avalia\xE7\xF5es") + " de clientes" : "sem nota do m\xEAs") + '</i></td><td class="r">'
+      + (p.precisaAvaliar ? '<span class="w">por avaliar</span>' : eur(p.premio)) + '</td><td class="r">' + eur(assid) + (porque ? "<i>" + esc(porque) + "</i>" : "") + '</td><td class="r tt">' + eur(p.premio + assid) + "</td></tr>" });
+  });
+  function grupo(t, rv) { var g = linhas.filter(function(l) { return l.rv === rv; }); return g.length ? '<tr class="g"><td colspan="6">' + t + "</td></tr>" + g.map(function(l) { return l.h; }).join("") : ""; }
+  var tp = linhas.reduce(function(s, l) { return s + l.prod; }, 0), ta = linhas.reduce(function(s, l) { return s + l.assid; }, 0);
+  detalhe.sort(function(a, b) { return a.i < b.i ? -1 : a.i > b.i ? 1 : a.nome.localeCompare(b.nome); });
+  var mesLbl = refDate.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }); mesLbl = mesLbl.charAt(0).toUpperCase() + mesLbl.slice(1);
+  var falta = [porClassificar ? porClassificar + (porClassificar === 1 ? " falta" : " faltas") + " por classificar como justificada ou injustificada" : null, semNota ? semNota + (semNota === 1 ? " pessoa sem avalia\xE7\xE3o do m\xEAs" : " pessoas sem avalia\xE7\xE3o do m\xEAs") : null].filter(Boolean).join(" \xB7 ");
+  var css = '@page{size:A4;margin:13mm 12mm 15mm;@bottom-left{content:"SamorClean by Fragancelines, Lda \xB7 NIF 516814281";font:7.5pt Arial,sans-serif;color:#64748B}@bottom-right{content:"P\xE1gina " counter(page) " de " counter(pages);font:7.5pt Arial,sans-serif;color:#64748B}}'
+    + "*{box-sizing:border-box;margin:0;padding:0}body{font:10.5px/1.45 Arial,Helvetica,sans-serif;color:#1C2B3F;-webkit-print-color-adjust:exact;print-color-adjust:exact}i{font-style:normal}"
+    + ".top{display:flex;justify-content:space-between;border-bottom:2px solid #143055;padding-bottom:9px;margin-bottom:16px}.lg{font-size:18px;font-weight:700;color:#143055}.lg span{color:#2E6DA4}.ti{text-align:right;color:#5D7086}h1{font-size:22px;color:#143055}.sub{font-size:12px;color:#5D7086;margin:3px 0 16px}h2{font-size:14px;color:#143055;margin:22px 0 8px;break-after:avoid}"
+    + "table{width:100%;border-collapse:collapse}tr{break-inside:avoid}th{text-align:left;font-size:9px;color:#143055;border-bottom:1.5px solid #143055;padding:0 8px 5px 0;vertical-align:bottom}td{padding:8px 8px 8px 0;border-bottom:1px solid #E6EDF4;vertical-align:top}td b{color:#143055}td i{display:block;font-size:9px;color:#5D7086}.r{text-align:right}.tt{font-weight:700;color:#143055;font-size:12px}"
+    + ".g td{background:#F4F8FB;font-weight:700;color:#143055;padding:6px 8px;border:0}.tot td{border-top:1.5px solid #143055;border-bottom:0;font-weight:700;color:#143055;font-size:12px}.w{background:#FFF0D6;color:#7A4A06;border-radius:4px;padding:1px 6px;font-weight:700;font-size:9.5px}.d td{padding:5px 8px 5px 0}.av{background:#F4F8FB;border-radius:7px;padding:10px 12px;margin-top:18px;color:#3C5068;line-height:1.6;break-inside:avoid}";
+  return '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Mapa do m\xEAs \u2014 ' + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
+    + '<div class="top"><div class="lg">Samor<span>Clean</span></div><div class="ti">Emitido a ' + new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }) + (emCurso ? "<br>M\xEAs em curso: valores provis\xF3rios" : "") + "</div></div>"
+    + "<h1>Mapa do m\xEAs para a contabilidade</h1><div class=\"sub\">" + esc(mesLbl) + " \xB7 " + (soContrato ? "colaboradores a contrato" : "todos os colaboradores") + "</div>"
+    + (linhas.length ? '<table><tr><th>Colaborador</th><th>Aus\xEAncias</th><th>Avalia\xE7\xE3o</th><th class="r">Pr\xE9mio de<br>produtividade</th><th class="r">Pr\xE9mio de<br>assiduidade</th><th class="r">Total de<br>pr\xE9mios</th></tr>'
+      + grupo("A contrato", false) + grupo("Recibo verde", true) + '<tr class="tot"><td colspan="3">Total de pr\xE9mios a processar</td><td class="r">' + eur(tp) + '</td><td class="r">' + eur(ta) + '</td><td class="r">' + eur(tp + ta) + "</td></tr></table>" : "<p>Sem colaboradores neste m\xEAs.</p>")
+    + (detalhe.length ? "<h2>Aus\xEAncias do m\xEAs, dia a dia</h2><table class=\"d\"><tr><th>Dia</th><th>Colaborador</th><th>Tipo</th><th class=\"r\">Dura\xE7\xE3o</th></tr>" + detalhe.map(function(d) { return d.h; }).join("") + "</table>" : "")
+    + (falta ? '<div class="av"><b>Por resolver antes de fechar o m\xEAs:</b> ' + falta + ".</div>" : "")
+    + "<scr" + "ipt>window.onload=function(){window.print();}</scr" + "ipt></body></html>";
 }
 function contaNoPeriodo(emp, jobsPeriodo) {
   // Activo conta sempre. Inactivo só conta no período em que realmente participou (histórico).
@@ -2437,7 +2551,7 @@ function Finance() {
     function custoMOMes(anoRef, mesIdx) {
       var refDate = new Date(anoRef, mesIdx, 15);
       var mesYMano = anoRef + "-" + String(mesIdx + 1).padStart(2, "0");
-      return funcs.reduce(function(s, e) {
+      return funcs.filter(function(e) { return colabNoMes(e, rhData, mesYMano, true); }).reduce(function(s, e) {
         // Inclui produtividade (via avaliação mensal) para a tendência bater com os cartões e a SS.
         var dpAno = calcDadosProdColab(e, { avaliacoes: [], avaliacoesMensais: avsMensaisAno, svcDatas: {}, picagensArm: [], monthJobs: [], mesYM: mesYMano });
         return s + calcCustoColaboradorMes(e, rhData, absData, [], refDate, {}, {}, dpAno).total;
@@ -2741,7 +2855,8 @@ function Finance() {
   ),
       (function() {
         var contratoEmps = (emps || []).filter(function(e) {
-          if (e.ativo === false) return false;
+          var mSS = new Date(now.getFullYear(), now.getMonth() + mesSSIdx, 15);
+          if (!colabNoMes(e, rhData, localDateStr(mSS).slice(0, 7), false)) return false;
           var rh = (rhData || []).find(function(r) { return r.funcionario_id === e.id; });
           return rh && (rh.tipo_contrato || "Contrato") !== "Recibo Verde";
         });
@@ -3192,7 +3307,7 @@ function Finance() {
             ),
             /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: "11px 13px", fontSize: 11, color: "#334155", lineHeight: 1.65, marginTop: 12 } },
               /* @__PURE__ */ React.createElement("b", { style: { color: "#1A3A5C" } }, "Como se l\xEA:"), /* @__PURE__ */ React.createElement("br"),
-              "\u2022 ", /* @__PURE__ */ React.createElement("b", null, "Produtividade"), " segue as estrelas: \u2265 4,5 \u2192 50\u20AC \xB7 4,0\u20134,4 \u2192 25\u20AC \xB7 < 4,0 \u2192 0\u20AC.", /* @__PURE__ */ React.createElement("br"),
+              "\u2022 ", /* @__PURE__ */ React.createElement("b", null, "Produtividade"), " segue as estrelas: 4,6 a 5,0 \u2192 50\u20AC \xB7 4,0 a 4,5 \u2192 25\u20AC \xB7 abaixo de 4,0 \u2192 0\u20AC.", /* @__PURE__ */ React.createElement("br"),
               "\u2022 ", /* @__PURE__ */ React.createElement("b", null, "Assiduidade"), " cai com 1 falta, 10 atrasos/esquecimentos ou 5 faltas de picagem no armaz\xE9m.", /* @__PURE__ */ React.createElement("br"),
               "\u2022 Sub. Natal entra todos os meses (duod\xE9cimo); sub. f\xE9rias sai num recibo \xE0 parte, s\xF3 no m\xEAs em que o pagas.", /* @__PURE__ */ React.createElement("br"),
               "\u2022 IRS a 0 enquanto estiverem abaixo do m\xEDnimo de reten\xE7\xE3o."
@@ -5975,7 +6090,7 @@ function Routes() {
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#92400E", marginBottom: 8 } }, "\uD83D\uDEAB Ausente: ", cf.ausentes.map(function(eid) { var e = emps.find(function(x) { return x.id === eid; }); return e ? e.name.split(" ")[0] : eid; }).join(", ")),
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 6 } }, "Escolhe substituto(s), ou deixa sem essa pessoa:"),
           /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-            emps.filter(function(e) { return !isEmpAusente(e.id, cf.date, cf.t1, cf.t2); }).map(function(e) {
+            emps.filter(function(e) { return e.ativo !== false && !isEmpAusente(e.id, cf.date, cf.t1, cf.t2); }).map(function(e) {
               var sel = (cf.equipaFinal || []).indexOf(e.id) !== -1;
               return /* @__PURE__ */ React.createElement("button", { key: e.id, onClick: function() {
                 setConflitosAlocacao(function(prev) {
@@ -7872,6 +7987,7 @@ function FichaRH(props) {
     const patch = Object.assign({}, rhForm, { funcionario_id: sel.id });
     delete patch.id;
     delete patch.created_at;
+    delete patch.ultimo_dia;   // muda-se so ao marcar inactivo, nunca por arrasto da ficha
     // Convert empty strings to null for date and numeric fields
     ["data_nascimento", "data_admissao", "carta_validade"].forEach(function(f) {
       if (patch[f] === "" || patch[f] === undefined) patch[f] = null;
@@ -8521,6 +8637,8 @@ function Employees(props) {
   const [pinRecemGerado, setPinRecemGerado] = useState(null);
   const [faltasLevantamento, setFaltasLevantamento] = useState([]);
   const [desactivando, setDesactivando] = useState(false);
+  const [mesMapa, setMesMapa] = useState(localDateStr().slice(0, 7));
+  const [aFazerMapa, setAFazerMapa] = useState(false);
   async function alternarAtivoColaborador(colab) {
     var vaiInativar = colab.ativo !== false;
     if (!vaiInativar) {
@@ -8548,8 +8666,13 @@ function Employees(props) {
     if (ficamIncompletas > 0) msg += "\u2022 " + ficamIncompletas + " servi\xE7o(s) futuro(s) ficam com outra pessoa, mas sem o(a) " + colab.name + " \u2014 confirma se precisas de repor.\n";
     msg += "\nContinuar?";
     if (!window.confirm(msg)) { setDesactivando(false); return; }
+    var ultimo = window.prompt("\xDAltimo dia de trabalho de " + colab.name + " (ano-m\xEAs-dia).\n\nAt\xE9 esse dia fica no hist\xF3rico. Depois desaparece de tudo.", hoje);
+    if (ultimo === null) { setDesactivando(false); return; }
+    ultimo = ultimo.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ultimo) || isNaN(new Date(ultimo + "T12:00:00"))) { alert("Essa data n\xE3o est\xE1 no formato certo, por exemplo " + hoje + ". N\xE3o mudei nada."); setDesactivando(false); return; }
     // 1. Marcar inativo
     await fetch(SUPABASE_URL + "/rest/v1/funcionarios?id=eq." + colab.id, { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ ativo: false }) });
+    var rUlt = await fetch(SUPABASE_URL + "/rest/v1/funcionarios_rh?funcionario_id=eq." + encodeURIComponent(colab.id), { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ ultimo_dia: ultimo }), scSilencioso: true });
     // 2. Remover dos moldes (voltas fixas)
     for (var i = 0; i < moldesAfectados.length; i++) {
       var v = moldesAfectados[i];
@@ -8568,6 +8691,7 @@ function Employees(props) {
     setDesactivando(false);
     var resumo = "\u2713 " + colab.name + " marcado(a) como inactivo(a).\n\nRemovido(a) de " + moldesAfectados.length + " volta(s) fixa(s) e " + futurosAfectados.length + " servi\xE7o(s) futuro(s).";
     if (ficamVazias > 0 || ficamIncompletas > 0) resumo += "\n\n\u26A0 Revê as Rotas: " + (ficamVazias > 0 ? ficamVazias + " sem equipa" : "") + (ficamVazias > 0 && ficamIncompletas > 0 ? ", " : "") + (ficamIncompletas > 0 ? ficamIncompletas + " incompleto(s)" : "") + ".";
+    if (!rUlt.ok) resumo += "\n\n\u26A0 N\xE3o consegui guardar o \xFAltimo dia de trabalho.";
     alert(resumo);
   }
   useEffect(function() {
@@ -8580,12 +8704,13 @@ function Employees(props) {
     var monthEnd = localDateStr(new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0));
     Promise.all([
       db.list("ausencias", "?select=*&tipo=eq.Falta&data_inicio=gte." + monthStart + "&data_inicio=lte." + monthEnd),
-      db.list("funcionarios_rh", "?select=funcionario_id,tipo_contrato"),
-      db.list("ausencias", "?select=funcionario_id,tipo,data_inicio,data_fim,estado&tipo=eq.F\xE9rias")
+      db.list("funcionarios_rh", "?select=*"),
+      db.list("ausencias", "?select=funcionario_id,tipo,data_inicio,data_fim,estado&tipo=eq.F\xE9rias"),
+      db.list("funcionarios", "?select=id,ativo")
     ]).then(function(res) {
       var rhMap = {};
       (res[1] || []).forEach(function(r) { rhMap[r.funcionario_id] = r.tipo_contrato; });
-      var faltasContrato = (res[0] || []).filter(function(a) { return (rhMap[a.funcionario_id] || "Contrato") === "Contrato"; });
+      var faltasContrato = (res[0] || []).filter(function(a) { return (rhMap[a.funcionario_id] || "Contrato") === "Contrato" && ausenciaValida(a, (res[3] || []).find(function(x) { return x.id === a.funcionario_id; }), res[1]); });
       setFaltasLevantamento(faltasContrato);
       setFeriasAno((res[2] || []).filter(function(a) { return (a.estado || "aprovado") === "aprovado"; }));
     });
@@ -8678,61 +8803,27 @@ function Employees(props) {
     return /* @__PURE__ */ React.createElement("div", { style: { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar funcionarios...");
   }
   if (view === "list") {
-  async function exportarFaltasMes(soContrato) {
-    const hoje = /* @__PURE__ */ new Date();
-    const monthStart = localDateStr(new Date(hoje.getFullYear(), hoje.getMonth(), 1));
-    const monthEnd = localDateStr(new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0));
-    const res = await Promise.all([
-      db.list("ausencias", "?select=*&data_inicio=lte." + monthEnd + "&or=(data_fim.gte." + monthStart + ",data_fim.is.null)&order=funcionario_id"),
-      soContrato ? db.list("funcionarios_rh", "?select=funcionario_id,tipo_contrato") : Promise.resolve([])
-    ]);
-    // Uma falta de um so dia fica sem data de fim. A base devolvia essas todas, de
-    // qualquer mes, como se ainda estivessem abertas. (29/Dez/2026)
-    const rows = (res[0] || []).filter(function(a) { return (a.data_fim || a.data_inicio) >= monthStart; })
-      .sort(function(a, b) { return a.data_inicio < b.data_inicio ? -1 : a.data_inicio > b.data_inicio ? 1 : 0; });
-    const rhMap = {};
-    (res[1] || []).forEach(function(r) { rhMap[r.funcionario_id] = r.tipo_contrato; });
-    const byFunc = {};
-    (rows || []).forEach(function(a) {
-      if (soContrato && (rhMap[a.funcionario_id] || "Contrato") !== "Contrato") return;
-      if (!byFunc[a.funcionario_id]) byFunc[a.funcionario_id] = [];
-      byFunc[a.funcionario_id].push(a);
-    });
-    function diasNoMes(a) {
-      var start = new Date(Math.max(new Date(a.data_inicio + "T12:00:00"), new Date(monthStart + "T12:00:00")));
-      var end = new Date(Math.min(new Date((a.data_fim || a.data_inicio) + "T12:00:00"), new Date(monthEnd + "T12:00:00")));
-      var d = new Date(start), count = 0;
-      while (d <= end) { count++; d.setDate(d.getDate() + 1); }
-      return count;
-    }
-    const mesLabel = hoje.toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
-    var linhas = "";
-    var funcIds = Object.keys(byFunc);
-    if (funcIds.length === 0) {
-      linhas = "<tr><td colspan='4' style='padding:20px;text-align:center;color:#94A3B8'>Sem aus\xEAncias registadas este m\xEAs" + (soContrato ? " (colaboradores a contrato)" : "") + ".</td></tr>";
-    } else {
-      funcIds.forEach(function(fid) {
-        var emp = emps.find(function(e) { return e.id === fid; });
-        var nome = emp ? emp.name : fid;
-        var totalDias = 0;
-        byFunc[fid].forEach(function(a) {
-          var diasTxt;
-          if (a.parcial && a.hora_inicio && a.hora_fim) {
-            diasTxt = "Parcial (" + a.hora_inicio + "\u2013" + a.hora_fim + ")";
-          } else {
-            var dias = diasNoMes(a);
-            totalDias += dias;
-            diasTxt = String(dias);
-          }
-          linhas += "<tr><td style='padding:8px 10px;font-weight:600'>" + nome + "</td><td style='padding:8px 10px'>" + (a.tipo || "\u2014") + "</td><td style='padding:8px 10px'>" + a.data_inicio + (a.data_fim && a.data_fim !== a.data_inicio ? " \u2192 " + a.data_fim : "") + "</td><td style='padding:8px 10px;text-align:center;font-weight:700'>" + diasTxt + "</td></tr>";
-        });
-      });
-    }
-    const win = window.open("", "_blank");
-    win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Faltas \u2014 " + mesLabel + "</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:24px}table{width:100%;border-collapse:collapse;font-size:13px}th{text-align:left;padding:8px 10px;background:#1A3A5C;color:#fff;font-size:11px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Relat\xF3rio de Aus\xEAncias \u2014 " + mesLabel + (soContrato ? " (colaboradores a contrato)" : "") + "</h2><table><thead><tr><th>Colaborador</th><th>Tipo</th><th>Per\xEDodo</th><th>Dias</th></tr></thead><tbody>" + linhas + "</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>");
-    win.document.close();
+  // Mapa do mes para a contabilidade: ausencias, avaliacao e premios de cada pessoa.
+  // Os premios vem da MESMA conta do Financeiro (calcCustoColaboradorMes), com os
+  // mesmos dados, para o papel e o ecra nunca dizerem numeros diferentes. (29/Dez/2026)
+  async function exportarMapaMes(soContrato, ym) {
+    if (aFazerMapa) return;
+    setAFazerMapa(true);
+    try {
+      var html = await construirMapaMes(soContrato, ym);
+      var win = window.open("", "_blank");
+      if (!win) { window.alert("O browser bloqueou a janela. Permite janelas para este site e tenta outra vez."); return; }
+      win.document.write(html);
+      win.document.close();
+    } catch (e) {
+      window.alert("N\xE3o consegui fazer o mapa. Tenta outra vez.\n\n" + ((e && e.message) || ""));
+    } finally { setAFazerMapa(false); }
   }
-    return /* @__PURE__ */ React.createElement("div", null, pinRecemGerado && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 28, maxWidth: 360, width: "100%", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "\uD83D\uDD11"), /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C", marginBottom: 4 } }, "PIN de ", pinRecemGerado.nome), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 36, fontWeight: 900, color: "#2E6DA4", fontFamily: "monospace", letterSpacing: 4, margin: "16px 0" } }, pinRecemGerado.pin), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#EF4444", fontWeight: 700, marginBottom: 20 } }, "\u26A0 Anota agora \u2014 n\xE3o voltar\xE1 a aparecer."), /* @__PURE__ */ React.createElement("button", { onClick: function() { setPinRecemGerado(null); }, style: Object.assign({}, btnG, { width: "100%", textAlign: "center" }) }, "Ok, j\xE1 anotei"))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24, flexWrap: "wrap", gap: 10 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: 22, fontWeight: 800, color: "#1A3A5C", margin: 0 } }, "Colaboradores"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 3 } }, emps.length, " registados")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React.createElement("button", { style: btnO, onClick: function() { if (props.onIrCategorias) props.onIrCategorias(); } }, "\uD83C\uDFF7\uFE0F Categorias"), /* @__PURE__ */ React.createElement("button", { style: btnO, onClick: function() { exportarFaltasMes(false); } }, "\uD83D\uDCC4 Faltas do M\xEAs (Todos)"), /* @__PURE__ */ React.createElement("button", { style: btnO, onClick: function() { exportarFaltasMes(true); } }, "\uD83D\uDCC4 Faltas (s\xF3 Contrato)"), /* @__PURE__ */ React.createElement("button", { style: btn, onClick: function() {
+    return /* @__PURE__ */ React.createElement("div", null, pinRecemGerado && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 28, maxWidth: 360, width: "100%", textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "\uD83D\uDD11"), /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C", marginBottom: 4 } }, "PIN de ", pinRecemGerado.nome), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 36, fontWeight: 900, color: "#2E6DA4", fontFamily: "monospace", letterSpacing: 4, margin: "16px 0" } }, pinRecemGerado.pin), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#EF4444", fontWeight: 700, marginBottom: 20 } }, "\u26A0 Anota agora \u2014 n\xE3o voltar\xE1 a aparecer."), /* @__PURE__ */ React.createElement("button", { onClick: function() { setPinRecemGerado(null); }, style: Object.assign({}, btnG, { width: "100%", textAlign: "center" }) }, "Ok, j\xE1 anotei"))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24, flexWrap: "wrap", gap: 10 } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: 22, fontWeight: 800, color: "#1A3A5C", margin: 0 } }, "Colaboradores"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 3 } }, emps.length, " registados")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("button", { style: btnO, onClick: function() { if (props.onIrCategorias) props.onIrCategorias(); } }, "\uD83C\uDFF7\uFE0F Categorias"), React.createElement("select", { "aria-label": "M\xEAs do mapa", value: mesMapa, onChange: function(e) { setMesMapa(e.target.value); }, style: Object.assign({}, btnO, { appearance: "auto" }) }, (function() {
+      var o = [], d = new Date(); d.setDate(1);
+      while (o.length < 12 && localDateStr(d).slice(0, 7) >= "2026-07") { o.push([localDateStr(d).slice(0, 7), d.toLocaleDateString("pt-PT", { month: "long", year: "numeric" })]); d.setMonth(d.getMonth() - 1); }
+      return o.map(function(x) { return React.createElement("option", { key: x[0], value: x[0] }, x[1]); });
+    })()), React.createElement("button", { style: btnO, disabled: aFazerMapa, onClick: function() { exportarMapaMes(false, mesMapa); } }, aFazerMapa ? "A preparar\u2026" : "\uD83D\uDCC4 Mapa do M\xEAs (Todos)"), React.createElement("button", { style: btnO, disabled: aFazerMapa, onClick: function() { exportarMapaMes(true, mesMapa); } }, "\uD83D\uDCC4 Mapa (s\xF3 Contrato)"), /* @__PURE__ */ React.createElement("button", { style: btn, onClick: function() {
       setNewForm({ id: "", name: "", role: "T\xE9cnico", pin: "", av: "" });
       setErrMsg("");
       setView("new");
@@ -13630,7 +13721,7 @@ function RelatorioMensal() {
     const from = localDateStr(new Date(ano, mes, 1));
     const to = localDateStr(new Date(ano, mes + 1, 0));
     const yearStart2 = localDateStr(new Date(ano, 0, 1));
-    const [servicos, clientes, funcs, avs, pedidos, despesas, rhData, absData, cashConfigArr, cashMovs, metasArr, recrutamento, avsMensaisRel, picagensArmRel, ajusteRV, premioAssidOpc] = await Promise.all([
+    const [servicos, clientes, funcs, avs, pedidos, despesas, rhData, absData, cashConfigArr, cashMovs, metasArr, recrutamento, avsMensaisRel, picagensArmRel, ajusteRV, premioAssidOpc, svcAntes] = await Promise.all([
       db.list("servicos", "?select=*&date=gte." + from + "&date=lte." + to + "&order=date"),
       db.list("clientes", "?select=*&excluir_financeiro=is.false"),
       db.list("funcionarios", "?select=*"),
@@ -13646,7 +13737,8 @@ function RelatorioMensal() {
       db.list("avaliacoes_mensais", "?select=funcionario_id,mes,nota_final"),
       db.list("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + from),
       db.list("ajuste_dias_recibo_verde", "?select=*&ano=eq." + ano + "&mes=eq." + (mes + 1)),
-      db.list("premio_assiduidade_opcional", "?select=*&ano=eq." + ano + "&mes=eq." + (mes + 1))
+      db.list("premio_assiduidade_opcional", "?select=*&ano=eq." + ano + "&mes=eq." + (mes + 1)),
+      db.list("servicos", "?select=id,date&date=gte." + localDateStr(new Date(ano, mes - 3, 1)) + "&date=lt." + from + "&limit=100000")
     ]);
     const cm = {}, fm = {};
     const rhSafe = rhData || [];
@@ -13708,7 +13800,7 @@ function RelatorioMensal() {
     const byClient = {};
     // Custo/hora REAL por colaborador (custo mensal completo ÷ horas alocadas) — MESMA fonte e fórmula do Financeiro
     var mesYMrel = ano + "-" + String(mes + 1).padStart(2, "0");
-    var svcDatasRel = {}; (servicos || []).forEach(function(sv) { svcDatasRel[sv.id] = sv.date; });
+    var svcDatasRel = {}; (svcAntes || []).concat(servicos || []).forEach(function(sv) { svcDatasRel[sv.id] = sv.date; });
     var ajustesRel = {}; (ajusteRV || []).forEach(function(a) { ajustesRel[a.funcionario_id] = parseFloat(a.dias_extra) || 0; });
     var premiosRel = {}; (premioAssidOpc || []).forEach(function(p) { premiosRel[p.funcionario_id] = parseFloat(p.valor) || 0; });
     // Modelo acumulado (igual ao Financeiro): custo incorrido ATÉ À DATA DE REFERÊNCIA ÷ horas feitas.
@@ -15291,7 +15383,7 @@ function Manager(props) {
       (results[4] || []).forEach(function(e) { nomesEmp[e.id] = e.name; });
       setNomesEmpMap(nomesEmp);
       var ausSem = (results[15] || []).filter(function(a) {
-        if ((a.estado || "aprovado") !== "aprovado") return false;
+        if ((a.estado || "aprovado") !== "aprovado" || !nomesEmp[a.funcionario_id]) return false;
         var fim = a.data_fim || a.data_inicio;
         return fim >= semSegunda && (a.data_inicio || "") <= semDomingo;
       }).map(function(a) {
@@ -15301,7 +15393,7 @@ function Manager(props) {
       setTodasAusencias(results[16] || []);
       setAusenciasConfirmadas(results[18] || []);
       const faltasContrato = (results[12] || []).filter(function(a) {
-        return (rhMap[a.funcionario_id] || "Contrato") === "Contrato";
+        return !!nomesEmp[a.funcionario_id] && (rhMap[a.funcionario_id] || "Contrato") === "Contrato";
       });
       setFaltasPorClassificar(faltasContrato);
       setLoading(false);
