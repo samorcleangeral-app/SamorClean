@@ -509,22 +509,60 @@ function fatiasMensais(clients, jobs) {
   });
   return out;
 }
-async function removerFuncionarioDeServicosFuturos(empId, dataInicio, dataFim, horaInicio, horaFim) {
-  const hoje = localDateStr();
-  const inicio = dataInicio > hoje ? dataInicio : hoje;
-  const jobs = await db.list("servicos", "?select=id,team,date,t1,t2&date=gte." + encodeURIComponent(inicio) + "&date=lte." + encodeURIComponent(dataFim || dataInicio) + "&status=neq.completed");
-  function _toMin(t) { var p = (t || "0:0").split(":"); return parseInt(p[0]) * 60 + parseInt(p[1]); }
-  var _janela = !!(horaInicio && horaFim); // ausencia parcial: so remove dos servicos cujo horario choca
-  const afectados = (jobs || []).filter(function(j) {
+// ── AUSENCIAS E ROTAS ──
+// Um pedido com o ano errado (8 jan 2026 a 8 jan 2027) tirou uma pessoa das rotas
+// sem ninguem dar por isso. Agora a app diz as datas por extenso e de que servicos a
+// pessoa vai sair ANTES de aprovar, e guarda quais foram, para poder repor so esses.
+// (29/Dez/2026)
+function ausPt(iso) { return new Date(iso + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }); }
+function ausAviso(ini, fim) {
+  if (!ini) return null;
+  fim = fim || ini;
+  var n = Math.round((new Date(fim + "T12:00:00") - new Date(ini + "T12:00:00")) / 864e5) + 1, m = [];
+  if (n > 31) m.push("s\xE3o " + n + " dias seguidos");
+  if (ini < phMais(localDateStr(), -31)) m.push("come\xE7a h\xE1 mais de um m\xEAs");
+  return m.length ? "\u26A0 CONFIRMA AS DATAS\n\nDe " + ausPt(ini) + "\na " + ausPt(fim) + "\n\n" + m.join(" e ").replace(/^./, function(c) { return c.toUpperCase(); }) + ". O ano est\xE1 certo?" : null;
+}
+async function ausServicos(empId, ini, fim, horaIni, horaFim) {
+  __dbClearCache();
+  var hoje = localDateStr();
+  function min(t) { var p = (t || "0:0").split(":"); return parseInt(p[0]) * 60 + parseInt(p[1]); }
+  var jobs = await db.list("servicos", "?select=id,cn,team,date,t1,t2&date=gte." + (ini > hoje ? ini : hoje) + "&date=lte." + (fim || ini) + "&status=neq.completed&order=date,t1&limit=100000");
+  return (jobs || []).filter(function(j) {
     if ((j.team || []).indexOf(empId) === -1) return false;
-    if (!_janela) return true; // dia inteiro -> todos os servicos
-    return _toMin(j.t1) < _toMin(horaFim) && _toMin(j.t2) > _toMin(horaInicio);
+    return !(horaIni && horaFim) || min(j.t1) < min(horaFim) && min(j.t2) > min(horaIni);
   });
-  for (var i = 0; i < afectados.length; i++) {
-    const novaEquipa = (afectados[i].team || []).filter(function(id) { return id !== empId; });
-    await db.update("servicos", afectados[i].id, { team: novaEquipa });
+}
+function ausLista(js, equipa) {
+  return js.slice(0, 8).map(function(j) { return "\u2022 " + j.date.slice(8, 10) + "/" + j.date.slice(5, 7) + " " + (j.t1 || "") + " \u2014 " + j.cn + (equipa && (j.team || []).length > 1 ? " (j\xE1 l\xE1 est\xE3o " + j.team.length + ")" : ""); }).join("\n") + (js.length > 8 ? "\n\u2022 e mais " + (js.length - 8) : "");
+}
+async function ausTirar(aus, empId, jobs) {
+  var ids = [];
+  for (var i = 0; i < jobs.length; i++) {
+    if (await db.update("servicos", jobs[i].id, { team: (jobs[i].team || []).filter(function(x) { return x !== empId; }) })) ids.push(String(jobs[i].id));
   }
-  return afectados.length;
+  if (aus && aus.id && ids.length) {
+    aus.servicos_retirados = (aus.servicos_retirados || []).filter(function(x) { return ids.indexOf(x) < 0; }).concat(ids);
+    await fetch(SUPABASE_URL + "/rest/v1/ausencias?id=eq." + aus.id, { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ servicos_retirados: aus.servicos_retirados }), scSilencioso: true });
+  }
+  return ids.length;
+}
+// Repoe a pessoa SO nos servicos de onde esta ausencia a tirou, e que ainda estao por
+// fazer. Com novas datas, so nos que ficaram fora delas.
+async function ausRepor(aus, empId, nome, ini, fim) {
+  __dbClearCache();
+  if (!aus || (aus.data_fim || aus.data_inicio) < localDateStr()) return;
+  var ids = aus.servicos_retirados || [], js = [];
+  for (var i = 0; i < ids.length; i += 80) js = js.concat(await db.list("servicos", "?select=id,cn,team,date,t1,t2&id=in.(" + ids.slice(i, i + 80).join(",") + ")&date=gte." + localDateStr() + "&status=neq.completed&order=date,t1") || []);
+  js = js.filter(function(j) { return (j.team || []).indexOf(empId) === -1 && !(ini && j.date >= ini && j.date <= (fim || ini)); });
+  if (!js.length) {
+    if (!ids.length && !ini) window.alert("Aus\xEAncia retirada.\n\nN\xE3o tenho registo dos servi\xE7os de onde " + nome + " saiu. Se estava em algum neste per\xEDodo, p\xF5e-na outra vez nas Rotas.");
+    return;
+  }
+  if (!window.confirm("Repor " + nome + " nos " + js.length + " servi\xE7o(s) de onde saiu por causa desta aus\xEAncia?\n\n" + ausLista(js, true) + "\n\nOK = repor | Cancelar = trato nas Rotas")) return;
+  var n = 0;
+  for (var k = 0; k < js.length; k++) if (await db.update("servicos", js[k].id, { team: (js[k].team || []).concat([empId]) })) n++;
+  window.alert("\u2713 " + nome + " de volta em " + n + " servi\xE7o(s).");
 }
 const SVCS = ["Limpeza Residencial", "Limpeza Comercial", "Limpeza P\xF3s-Obra", "Limpeza Profunda", "Limpeza de Estofos", "Limpeza de Vidros", "Limpeza de Condom\xEDnio"];
 const FREQS = ["Pontual", "Semanal", "Quinzenal", "Mensal", "Trimestral"];
@@ -8137,34 +8175,19 @@ function FichaRH(props) {
       }
     }
   }
-  async function retirarDeRotasPorAusencia(empId, empNome, dataIni, dataFim, tipoAus, horaIni, horaFim) {
-    var ini = dataIni, fim = dataFim || dataIni;
-    var afectados = await db.list("servicos", "?select=id,cn,date,t1,t2,team&date=gte." + ini + "&date=lte." + fim + "&status=neq.completed");
-    var _toMin = function(t) { var p = (t || "0:0").split(":"); return parseInt(p[0]) * 60 + parseInt(p[1]); };
-    var _janela = !!(horaIni && horaFim);
-    var meus = (afectados || []).filter(function(j) {
-      if ((j.team || []).indexOf(empId) === -1) return false;
-      if (!_janela) return true;
-      return _toMin(j.t1) < _toMin(horaFim) && _toMin(j.t2) > _toMin(horaIni);
-    });
-    if (meus.length === 0) return;
-    var ficamVazios = meus.filter(function(j) { return (j.team || []).length <= 1; }).length;
-    var msg = empNome + " tem " + meus.length + " servi\xE7o(s) agendado(s) neste per\xEDodo (" + tipoAus + "):\n\n";
-    meus.slice(0, 8).forEach(function(j) { msg += "\u2022 " + j.date + " " + j.t1 + " \u2014 " + j.cn + "\n"; });
-    if (meus.length > 8) msg += "\u2022 (e mais " + (meus.length - 8) + ")\n";
-    msg += "\nRetirar destes servi\xE7os?\n";
-    if (ficamVazios > 0) msg += "\n\u26A0 " + ficamVazios + " ficam SEM equipa \u2014 vais precisar de alocar algu\xE9m nas Rotas.";
-    msg += "\n\nOK = retirar | Cancelar = manter como est\xE1";
-    if (!window.confirm(msg)) return;
-    for (var i = 0; i < meus.length; i++) {
-      var novaTeam = (meus[i].team || []).filter(function(x) { return x !== empId; });
-      await fetch(SUPABASE_URL + "/rest/v1/servicos?id=eq." + meus[i].id, { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ team: novaTeam }) });
-    }
-    alert("\u2713 " + empNome + " foi retirado(a) de " + meus.length + " servi\xE7o(s).\n\n" + (ficamVazios > 0 ? "\u26A0 " + ficamVazios + " servi\xE7o(s) ficaram sem equipa \u2014 tr" + "ata nas Rotas." : "Os restantes mant\xEAm a equipa que sobra."));
+  async function retirarDeRotasPorAusencia(aus, empId, empNome, horaIni, horaFim) {
+    var meus = await ausServicos(empId, aus.data_inicio, aus.data_fim, horaIni, horaFim);
+    if (!meus.length) return;
+    var vazios = meus.filter(function(j) { return (j.team || []).length <= 1; }).length;
+    if (!window.confirm(empNome + " est\xE1 em " + meus.length + " servi\xE7o(s) neste per\xEDodo (" + aus.tipo + "):\n\n" + ausLista(meus) + (vazios ? "\n\n\u26A0 " + vazios + " fica(m) SEM equipa." : "") + "\n\nOK = retirar | Cancelar = manter como est\xE1")) return;
+    var n = await ausTirar(aus, empId, meus);
+    window.alert("\u2713 " + empNome + " saiu de " + n + " servi\xE7o(s)." + (vazios ? "\n\n\u26A0 " + vazios + " ficou(aram) sem equipa: trata nas Rotas." : ""));
   }
   async function addAusencia() {
     if (!ausForm.data_inicio) { alert("⚠ Falta preencher a data de in\xEDcio da aus\xEAncia."); return; }
     if (ausForm.data_fim && ausForm.data_fim < ausForm.data_inicio) { alert("⚠ A data de fim \xE9 anterior \xE0 data de in\xEDcio."); return; }
+    var __aviso = ausForm.tipo === "Baixa M\xE9dica" ? null : ausAviso(ausForm.data_inicio, ausForm.data_fim);
+    if (__aviso && !window.confirm(__aviso + "\n\nOK = est\xE1 certo, guardar | Cancelar = corrigir")) return;
     function limparAus(obj) {
       var o = Object.assign({}, obj);
       if (o.subsidio_ferias_valor === "" || o.subsidio_ferias_valor === null || o.subsidio_ferias_valor === undefined) o.subsidio_ferias_valor = null;
@@ -8184,6 +8207,11 @@ function FichaRH(props) {
         setAusencias(function(p) {
           return p.map(function(a) { return a.id === editAusId ? d[0] : a; });
         });
+        // As rotas acompanham as datas novas: volta ao que ficou fora delas, sai do que entrou.
+        var antes = ausencias.find(function(a) { return a.id === editAusId; }) || {};
+        var mudou = ["data_inicio", "data_fim", "parcial", "hora_inicio", "hora_fim"].some(function(k) { return (antes[k] || null) !== (d[0][k] || null); });
+        if (mudou) await ausRepor(antes, sel.id, sel.name, d[0].data_inicio, d[0].data_fim);
+        if (mudou && d[0].estado !== "recusado") await retirarDeRotasPorAusencia(d[0], sel.id, sel.name, d[0].parcial ? d[0].hora_inicio : null, d[0].parcial ? d[0].hora_fim : null);
         setShowAddAus(false);
         setEditAusId(null);
         setAusForm({ tipo: "Falta", data_inicio: "", data_fim: "", descricao: "", estado: "aprovado", subsidio_ferias_pago: false, subsidio_ferias_valor: "", parcial: false, hora_inicio: "", hora_fim: "" });
@@ -8198,11 +8226,7 @@ function FichaRH(props) {
       setAusencias(function(p) {
         return [d[0]].concat(p);
       });
-      await retirarDeRotasPorAusencia(sel.id, sel.name, ausForm.data_inicio, ausForm.data_fim || ausForm.data_inicio, ausForm.tipo, ausForm.parcial ? ausForm.hora_inicio : null, ausForm.parcial ? ausForm.hora_fim : null);
-      if (ausForm.data_inicio) {
-        var nRemovidos = await removerFuncionarioDeServicosFuturos(sel.id, ausForm.data_inicio, ausForm.data_fim || ausForm.data_inicio, ausForm.parcial ? ausForm.hora_inicio : null, ausForm.parcial ? ausForm.hora_fim : null);
-        if (nRemovidos > 0) alert(sel.name + " foi removido de " + nRemovidos + " servi\xE7o" + (nRemovidos > 1 ? "s" : "") + " j\xE1 agendado" + (nRemovidos > 1 ? "s" : "") + " nesse per\xEDodo. Pode ser necess\xE1rio reatribuir equipa.");
-      }
+      await retirarDeRotasPorAusencia(d[0], sel.id, sel.name, ausForm.parcial ? ausForm.hora_inicio : null, ausForm.parcial ? ausForm.hora_fim : null);
       setShowAddAus(false);
       setAusForm({ tipo: "Falta", data_inicio: "", data_fim: "", descricao: "", estado: "aprovado", subsidio_ferias_pago: false, subsidio_ferias_valor: "", parcial: false, hora_inicio: "", hora_fim: "" });
     } else {
@@ -8331,19 +8355,7 @@ function FichaRH(props) {
     if (!window.confirm("Apagar esta aus\xEAncia?")) return;
     var ausApagada = ausencias.find(function(a) { return a.id === id; });
     await fetch(SUPABASE_URL + "/rest/v1/ausencias?id=eq." + id, { method: "DELETE", headers: dbHeaders() });
-    // Reverter: repor o colaborador nos serviços desse período que ficaram sem ele
-    if (ausApagada && ausApagada.data_inicio) {
-      var ini = ausApagada.data_inicio, fim = ausApagada.data_fim || ausApagada.data_inicio;
-      var cands = await db.list("servicos", "?select=id,cn,date,t1,team&date=gte." + ini + "&date=lte." + fim + "&status=neq.completed");
-      var semEle = (cands || []).filter(function(j) { return (j.team || []).indexOf(sel.id) === -1; });
-      if (semEle.length > 0 && window.confirm("Aus\xEAncia apagada.\n\nQueres repor " + sel.name + " nos servi\xE7os deste per\xEDodo?\n\nH\xE1 " + semEle.length + " servi\xE7o(s) em que n\xE3o est\xE1 alocado(a).\n\nOK = repor em todos | Cancelar = tratar nas Rotas")) {
-        for (var i = 0; i < semEle.length; i++) {
-          var nt = (semEle[i].team || []).concat([sel.id]);
-          await fetch(SUPABASE_URL + "/rest/v1/servicos?id=eq." + semEle[i].id, { method: "PATCH", headers: dbHeaders(), body: JSON.stringify({ team: nt }) });
-        }
-        alert("\u2713 " + sel.name + " reposto(a) em " + semEle.length + " servi\xE7o(s).");
-      }
-    }
+    await ausRepor(ausApagada, sel.id, sel.name);
     setAusencias(function(p) {
       return p.filter(function(a) {
         return a.id !== id;
@@ -9650,6 +9662,15 @@ function PedidosColab(props) {
     });
   }, []);
   async function responder(id, estado) {
+    var pa = estado === "aprovado" && selPedido && selPedido.tipo === "ausencia" ? selPedido.detalhes : null, aSair = [];
+    if (pa && pa.data_inicio) {
+      var nomeA = selPedido.funcionario_nome, fimA = pa.data_fim || pa.data_inicio;
+      if (fimA < pa.data_inicio) { window.alert("\u26A0 A data de fim (" + ausPt(fimA) + ") \xE9 anterior \xE0 de in\xEDcio (" + ausPt(pa.data_inicio) + ").\n\nPede a " + nomeA + " para corrigir e enviar outra vez."); return; }
+      aSair = await ausServicos(selPedido.funcionario_id, pa.data_inicio, fimA, pa.parcial ? horaInicioEdit || pa.hora_inicio : null, pa.parcial ? horaFimEdit || pa.hora_fim : null);
+      var av = ausAviso(pa.data_inicio, fimA);
+      if ((av || aSair.length) && !window.confirm((av ? av : "Aprovar a aus\xEAncia de " + nomeA + "?\n\n" + (fimA === pa.data_inicio ? ausPt(pa.data_inicio) : "De " + ausPt(pa.data_inicio) + "\na " + ausPt(fimA)))
+        + (aSair.length ? "\n\n" + nomeA + " vai SAIR de " + aSair.length + " servi\xE7o(s):\n" + ausLista(aSair) : "") + "\n\nOK = aprovar | Cancelar = n\xE3o mexer em nada")) return;
+    }
     await fetch(SUPABASE_URL + "/rest/v1/pedidos_colaboradores?id=eq." + id, {
       method: "PATCH",
       headers: dbHeaders(),
@@ -9670,11 +9691,14 @@ function PedidosColab(props) {
     }
     if (estado !== "aprovado" && selPedido && selPedido.estado === "aprovado" && selPedido.tipo === "ausencia" && selPedido.detalhes) {
       var detRev = selPedido.detalhes;
+      var filtroA = "?funcionario_id=eq." + encodeURIComponent(selPedido.funcionario_id) + "&data_inicio=eq." + detRev.data_inicio + "&data_fim=eq." + (detRev.data_fim || detRev.data_inicio);
+      var eram = await db.list("ausencias", filtroA + "&select=*");
       await fetch(SUPABASE_URL + "/rest/v1/ausencias?funcionario_id=eq." + encodeURIComponent(selPedido.funcionario_id) + "&data_inicio=eq." + detRev.data_inicio + "&data_fim=eq." + (detRev.data_fim || detRev.data_inicio), {
         method: "DELETE",
         headers: dbHeaders()
       });
       alert("\u2713 O registo de aus\xEAncia correspondente tamb\xE9m foi removido \u2014 " + selPedido.funcionario_nome + " j\xE1 volta a aparecer dispon\xEDvel nas Rotas para esse per\xEDodo.");
+      for (var ix = 0; ix < (eram || []).length; ix++) await ausRepor(eram[ix], selPedido.funcionario_id, selPedido.funcionario_nome);
     }
     if (estado === "aprovado" && selPedido && selPedido.tipo === "ausencia" && selPedido.detalhes) {
       var det = selPedido.detalhes;
@@ -9699,9 +9723,10 @@ function PedidosColab(props) {
         var errTxt = await resAus.text();
         alert("\u26A0 O pedido foi aprovado, mas houve um erro ao criar o registo de aus\xEAncia automaticamente. Regista manualmente em Colaboradores \u2192 " + selPedido.funcionario_nome + " \u2192 Aus\xEAncias.\n\nErro: " + errTxt.slice(0, 200));
       }
-      if (det.data_inicio) {
-        var nRem = await removerFuncionarioDeServicosFuturos(selPedido.funcionario_id, det.data_inicio, det.data_fim || det.data_inicio, det.parcial ? horaIni : null, det.parcial ? horaFimF : null);
-        if (nRem > 0) alert(selPedido.funcionario_nome + " foi removido de " + nRem + " servi\xE7o" + (nRem > 1 ? "s" : "") + " j\xE1 agendado" + (nRem > 1 ? "s" : "") + (det.parcial ? " que chocam com a aus\xEAncia parcial" : " nesse per\xEDodo") + ". Pode ser necess\xE1rio reatribuir equipa.");
+      if (aSair.length) {
+        var criada = resAus.ok ? (await resAus.json())[0] : null;
+        var nRem = await ausTirar(criada, selPedido.funcionario_id, aSair);
+        alert("\u2713 " + selPedido.funcionario_nome + " saiu de " + nRem + " servi\xE7o(s). V\xEA nas Rotas se \xE9 preciso p\xF4r outra pessoa.");
       }
     }
     if (estado === "aprovado" && selPedido && selPedido.tipo === "material" && selPedido.detalhes && selPedido.detalhes.item) {
@@ -16385,6 +16410,11 @@ function EmpPedidos(props) {
   }, [tab, empId]);
   const TIPOS_AUS = tipoContrato === "Recibo Verde" ? ["Falta"] : ["Falta", "F\xE9rias"];
   async function submitAusencia() {
+    var fimP = ausForm.parcial ? ausForm.data_inicio : ausForm.data_fim || ausForm.data_inicio;
+    if (!ausForm.data_inicio) { window.alert("Falta a data de in\xEDcio."); return; }
+    if (fimP < ausForm.data_inicio) { window.alert("A data de fim \xE9 anterior \xE0 de in\xEDcio. Confirma o ano."); return; }
+    var avP = ausAviso(ausForm.data_inicio, fimP);
+    if (avP && !window.confirm(avP + "\n\nOK = est\xE1 certo, enviar | Cancelar = corrigir")) return;
     setSaving(true);
     var descParcial = ausForm.parcial ? " | das " + ausForm.hora_inicio + " \xE0s " + ausForm.hora_fim : (ausForm.data_fim ? " \u2192 " + ausForm.data_fim : "");
     await fetch(SUPABASE_URL + "/rest/v1/pedidos_colaboradores", {
