@@ -1383,33 +1383,6 @@ function finMesFechado(ym, x) {
   var f = parseFloat(h.faturado) || 0, c = parseFloat(h.despesas) > 0 ? parseFloat(h.despesas) : o.custos;
   return Object.assign({}, o, { fatSemIva: f, custos: c, margem: f - c, operou: true, historico: true });
 }
-var FIN_ABAS = [["geral", "Este mês", "Estou a ganhar dinheiro?"], ["clientes", "Clientes", "Quem me deve e quem me dá lucro?"], ["pagar", "A pagar", "O que tenho para pagar?"], ["ano", "Ano", "Como estamos face ao ano passado?"]];
-function finPct(a, b) { return b > 0 ? (Math.round(a / b * 1000) / 10).toLocaleString("pt-PT") + "%" : "—"; }
-// A resposta vem primeiro, por extenso; os numeros que a explicam vem por baixo.
-function FinResposta(p) {
-  var c = p.mau ? ["#FEF2F2", "#FECACA", "#B42318"] : p.neutro ? ["#EFF6FF", "#BFDBFE", "#1A3A5C"] : ["#ECFDF3", "#BBE5CC", "#0F6E56"];
-  return React.createElement("div", { style: { background: c[0], border: "1.5px solid " + c[1], borderRadius: 14, padding: "18px 20px", marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 18, flexWrap: "wrap" } },
-    React.createElement("div", { style: { flex: "1 1 300px" } },
-      React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: c[2], lineHeight: 1.3 } }, p.titulo),
-      React.createElement("div", { style: { fontSize: 13.5, color: "#475569", marginTop: 4, lineHeight: 1.5 } }, p.texto)),
-    p.valor && React.createElement("div", { style: { textAlign: "right" } },
-      React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: c[2], whiteSpace: "nowrap" } }, p.valor),
-      p.sub && React.createElement("div", { style: { fontSize: 13, color: "#475569", fontWeight: 700 } }, p.sub)));
-}
-// Uma linha com um numero; ao tocar abre a lista de onde ele vem.
-function FinLinha(p) {
-  var par = React.useState(!!p.aberto), ab = par[0], abrir = par[1];
-  var corpo = p.children || (p.itens && (p.itens.length ? p.itens.map(function(i, k) {
-    return React.createElement(i.go ? "button" : "div", { key: k, onClick: i.go, style: { display: "flex", justifyContent: "space-between", gap: 12, width: "100%", background: "none", border: "none", borderBottom: "1px solid #EEF2F6", padding: "8px 2px", fontSize: 13, textAlign: "left", fontFamily: "inherit", color: "#334155", cursor: i.go ? "pointer" : "default" } },
-      React.createElement("span", null, i.n, i.s && React.createElement("span", { style: { color: "#64748B", fontSize: 12 } }, " · ", i.s)),
-      React.createElement("b", { style: { whiteSpace: "nowrap", color: "#1A3A5C" } }, fmt(i.v), i.go ? " ›" : ""));
-  }) : React.createElement("div", { style: { fontSize: 13, color: "#64748B", padding: "8px 2px" } }, "Nada neste mês.")));
-  return React.createElement("div", { style: { borderBottom: p.ultima ? "none" : "1px solid #EEF2F6" } },
-    React.createElement("button", { onClick: function() { abrir(!ab); }, "aria-expanded": ab, style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, width: "100%", background: "none", border: "none", padding: "12px 0", cursor: "pointer", fontFamily: "inherit", textAlign: "left" } },
-      React.createElement("span", { style: { fontSize: 14, color: "#334155", fontWeight: 600 } }, React.createElement("span", { "aria-hidden": true, style: { display: "inline-block", width: 16, color: "#64748B" } }, ab ? "▾" : "▸"), p.l, p.s && React.createElement("span", { style: { display: "block", fontSize: 12, color: "#64748B", fontWeight: 500, marginLeft: 16, marginTop: 1 } }, p.s)),
-      p.v != null && React.createElement("b", { style: { fontSize: 16, color: p.cor || "#1A3A5C", whiteSpace: "nowrap" } }, typeof p.v === "number" ? fmt(p.v) : p.v)),
-    ab && React.createElement("div", { style: { padding: p.children ? "4px 0 14px" : "0 0 12px 16px" } }, corpo));
-}
 function Finance() {
   const [loading, setLoading] = useState(true);
   const [monthJobs, setMonthJobs] = useState([]);
@@ -1574,7 +1547,6 @@ function Finance() {
   const [absData, setAbsData] = useState([]);
   const [finTab, setFinTab] = useState(function() { var t = window.__finTab; window.__finTab = null; return t || "geral"; });
   const [finX, setFinX] = useState(null);
-  const [cliVista, setCliVista] = useState("deve");
   const [selColabCusto, setSelColabCusto] = useState(null);
   const [cashConfig, setCashConfig] = useState(null);
   const [cashMovimentos, setCashMovimentos] = useState([]);
@@ -2298,7 +2270,8 @@ function Finance() {
     });
     return totDias;
   }
-    const margemBruta = contaMes.margem;
+  const totalCustoMaoObraGeral = contaMes.mo;
+  const margemBruta = contaMes.margem;
   const margemPct = fatSemIva > 0 ? Math.round(margemBruta / fatSemIva * 100) : 0;
   const custosCat = {};
   despesas.forEach(function(d) {
@@ -2743,14 +2716,102 @@ function Finance() {
     return { name: c.name, receita: receita, custoMO: custoMO, custosOp: custosOp, margem: margem, margemPct: margemPct, jobs: jobs.length, meses: nMeses };
   }).filter(Boolean).sort(function(a, b) { return b.receita - a.receita; });
 
-  function contaSS(idx) {
+  // Colaboradores sem custo de RH a afectar margens este mês (raiz do problema, ao nível da empresa)
+  var colabsSemCustoGlobal = (function() {
+    var vistos = {};
+    margensPorCliente.forEach(function(m) {
+      (m.semCusto || []).forEach(function(nome) { vistos[nome] = true; });
+    });
+    return Object.keys(vistos);
+  })();
+
+  useEffect(function() {
+    if (loading) return;
+    if (finTab === "anual") carregarDadosAno(anoSelecionado);
+    else if (finTab === "geral") {
+      if (!dadosAnuais || dadosAnuais.ano !== boloAno) carregarDadosAno(boloAno);
+    }
+  }, [finTab, anoSelecionado, loading, boloAno]);
+  if (loading) return /* @__PURE__ */ React.createElement("div", { style: { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar dados financeiros...");
+  return /* @__PURE__ */ React.createElement("div", null,
+    /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 16 } },
+      /* @__PURE__ */ React.createElement("h1", { style: { fontSize: 22, fontWeight: 800, color: "#1A3A5C", margin: 0 } }, "Dashboard Financeiro"),
+      (["geral", "colaboradores", "clientes", "faturacao"].indexOf(finTab) !== -1)
+        ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { var d = new Date(finAno, finMesIdx - 1, 1); setFinMesRef(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")); }, style: Object.assign({}, btnO, { padding: "4px 12px" }) }, "‹"),
+            /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C", minWidth: 150, textAlign: "center", textTransform: "capitalize" } }, now.toLocaleDateString("pt-PT", { month: "long", year: "numeric" })),
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { if (isMesActual) return; var d = new Date(finAno, finMesIdx + 1, 1); setFinMesRef(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")); }, disabled: isMesActual, style: Object.assign({}, btnO, { padding: "4px 12px", opacity: isMesActual ? 0.4 : 1, cursor: isMesActual ? "default" : "pointer" }) }, "›"),
+            /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: isMesActual ? "#2E6DA4" : "#64748B", background: isMesActual ? "#EFF6FF" : "#F1F5F9", borderRadius: 6, padding: "2px 8px" } }, isMesActual ? "em curso" : "fechado")
+          )
+        : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 3 } }, hojeReal.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }))
+    ),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" } }, ["geral", "graficos", "anual", "colaboradores", "clientes", "faturacao", "estado", "relatorio_mensal"].map(function(t) {
+      var labels = { geral: "Geral", graficos: "\uD83D\uDCCA Gr\xE1ficos", anual: "\uD83D\uDCC5 Anual", caixa: "\uD83D\uDCB0 Caixa", colaboradores: "Mão de Obra", clientes: "Margens por Cliente", faturacao: "📄 Faturação", estado: "\uD83C\uDFDB\uFE0F Estado", relatorio_mensal: "\uD83D\uDCC3 Relat\xF3rio Mensal" };
+      return /* @__PURE__ */ React.createElement("button", { key: t, onClick: function() { setFinTab(t); }, style: { padding: "8px 16px", borderRadius: 8, border: "1.5px solid " + (finTab === t ? "#2E6DA4" : "#E2EBF4"), background: finTab === t ? "#EFF6FF" : "#fff", color: finTab === t ? "#2E6DA4" : "#64748B", fontSize: 13, fontWeight: 700, cursor: "pointer" } }, labels[t]);
+    })),
+    colabsSemCustoGlobal.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { background: "#FEF3C7", border: "2px solid #F59E0B", borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "flex-start", gap: 10 } },
+      /* @__PURE__ */ React.createElement("span", { style: { fontSize: 20, flexShrink: 0 } }, "\u26A0"),
+      /* @__PURE__ */ React.createElement("div", null,
+        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 13, color: "#92400E" } }, colabsSemCustoGlobal.length === 1 ? "1 colaborador sem dados de RH est\xE1 a afectar as margens" : colabsSemCustoGlobal.length + " colaboradores sem dados de RH est\xE3o a afectar as margens"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#78350F", marginTop: 2 } }, "As margens dos clientes onde ", colabsSemCustoGlobal.length === 1 ? "este colaborador aparece" : "estes colaboradores aparecem", " est\xE3o sobrestimadas (custo a contar como 0\u20AC): ", colabsSemCustoGlobal.join(", "), ". Preenche os dados de RH em Colaboradores para corrigir.")
+      )
+    ),
+    finTab === "estado" && /* @__PURE__ */ React.createElement("div", null,
+      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 12 } }, "Obriga\xE7\xF5es ao Estado"),
+      ivaTrimestre && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20 }) },
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 16 } },
+      /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "\uD83E\uDDFE Apuramento de IVA \u2014 ", ivaTrimestre.label),
+      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+        /* @__PURE__ */ React.createElement("button", { onClick: function() { setIvaTrimIdx(ivaTrimIdx - 1); }, style: Object.assign({}, btnO, { padding: "3px 10px" }) }, "\u2039"),
+        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#64748B", minWidth: 60, textAlign: "center" } }, ivaTrimestre.periodo),
+        /* @__PURE__ */ React.createElement("button", { onClick: function() { if (ivaTrimIdx < 0) setIvaTrimIdx(ivaTrimIdx + 1); }, style: Object.assign({}, btnO, { padding: "3px 10px", opacity: ivaTrimIdx < 0 ? 1 : 0.4 }) }, "\u203A")
+      )
+    ),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 } },
+      /* @__PURE__ */ React.createElement("div", { style: { background: "#F0FDF4", borderRadius: 10, padding: 14 } },
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#15803D", textTransform: "uppercase", marginBottom: 4 } }, "IVA que cobraste"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#16A34A" } }, fmt(ivaTrimestre.liquidado)),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas tuas facturas (liquidado)")
+      ),
+      /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: 14 } },
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#1E40AF", textTransform: "uppercase", marginBottom: 4 } }, "IVA que pagaste"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#2E6DA4" } }, fmt(ivaTrimestre.dedutivel)),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas compras/despesas (dedutível)")
+      )
+    ),
+    (function() {
+      var aEntregar = ivaTrimestre.aEntregar;
+      var entregar = aEntregar >= 0;
+      return /* @__PURE__ */ React.createElement("div", { style: { background: entregar ? "#FEF2F2" : "#F0FDF4", border: "2px solid " + (entregar ? "#EF4444" : "#16A34A"), borderRadius: 10, padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 } },
+        /* @__PURE__ */ React.createElement("div", null,
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, entregar ? "A entregar ao Estado" : "A recuperar / reportar"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, fmt(ivaTrimestre.liquidado), " cobrado \u2212 ", fmt(ivaTrimestre.dedutivel), " pago")
+        ),
+        /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: entregar ? "#EF4444" : "#16A34A" } }, fmt(Math.abs(aEntregar))),
+          entregar && aEntregar > 0 && /* @__PURE__ */ React.createElement("button", { onClick: function() { setIvaMostrarDivisao(!ivaMostrarDivisao); }, style: Object.assign({}, btnO, { fontSize: 11, padding: "4px 10px", marginTop: 6 }) }, ivaMostrarDivisao ? "Esconder divisão" : "Dividir por 3 meses")
+        )
+      );
+    })(),
+    ivaMostrarDivisao && ivaTrimestre.aEntregar > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, background: "#F8FAFC", borderRadius: 10, padding: 14 } },
+      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 10 } }, "Dividido em 3 prestações iguais"),
+      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10 } }, [1, 2, 3].map(function(n) {
+        return /* @__PURE__ */ React.createElement("div", { key: n, style: { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 8, padding: "10px 12px", textAlign: "center" } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginBottom: 3 } }, n + "ª prestação"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: "#1A3A5C" } }, fmt(ivaTrimestre.aEntregar / 3))
+        );
+      })),
+      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 8 } }, "Total: ", fmt(ivaTrimestre.aEntregar), " em tr\xEAs partes iguais.")
+    )
+  ),
+      (function() {
         var contratoEmps = (emps || []).filter(function(e) {
-          var mSS = new Date(now.getFullYear(), now.getMonth() + idx, 15);
+          var mSS = new Date(now.getFullYear(), now.getMonth() + mesSSIdx, 15);
           if (!colabNoMes(e, rhData, localDateStr(mSS).slice(0, 7), false)) return false;
           var rh = (rhData || []).find(function(r) { return r.funcionario_id === e.id; });
           return rh && (rh.tipo_contrato || "Contrato") !== "Recibo Verde";
         });
-        var nowSS = new Date(now.getFullYear(), now.getMonth() + idx, 15);
+        var nowSS = new Date(now.getFullYear(), now.getMonth() + mesSSIdx, 15);
         var mesYMss = nowSS.getFullYear() + "-" + String(nowSS.getMonth() + 1).padStart(2, "0");
         var alvoKeySS = nowSS.getFullYear() * 12 + nowSS.getMonth();
         var ordGerMes = todosOrdenadosGer.find(function(o) { return (o.ano * 12 + (o.mes - 1)) === alvoKeySS; });
@@ -2771,245 +2832,364 @@ function Finance() {
         var baseSS = ssPatronal / 0.2375;
         var ss11 = baseSS * 0.11;
         var totalSS = ssPatronal + ss11;
-        return { contratoEmps: contratoEmps, nowSS: nowSS, ssGerencia: ssGerencia, ordGerEstimado: ordGerEstimado, ssColabs: ssColabs, ssPatronal: ssPatronal, ss11: ss11, totalSS: totalSS };
-  }
-  // Colaboradores sem custo de RH a afectar margens este mês (raiz do problema, ao nível da empresa)
-  var colabsSemCustoGlobal = (function() {
-    var vistos = {};
-    margensPorCliente.forEach(function(m) {
-      (m.semCusto || []).forEach(function(nome) { vistos[nome] = true; });
-    });
-    return Object.keys(vistos);
-  })();
-
-  useEffect(function() {
-    if (loading) return;
-    if (finTab === "ano") carregarDadosAno(anoSelecionado);
-    else if (finTab === "geral") {
-      if (!dadosAnuais || dadosAnuais.ano !== boloAno) carregarDadosAno(boloAno);
-    }
-  }, [finTab, anoSelecionado, loading, boloAno]);
-  if (loading) return /* @__PURE__ */ React.createElement("div", { style: { padding: 40, textAlign: "center", color: "#94A3B8" } }, "A carregar dados financeiros...");
-  return /* @__PURE__ */ React.createElement("div", null,
-    /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 16 } },
-      /* @__PURE__ */ React.createElement("h1", { style: { fontSize: 22, fontWeight: 800, color: "#1A3A5C", margin: 0 } }, "Financeiro"),
-      (finTab !== "ano" && finTab !== "relatorio_mensal")
-        ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" } },
-            /* @__PURE__ */ React.createElement("button", { onClick: function() { var d = new Date(finAno, finMesIdx - 1, 1); setFinMesRef(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")); }, style: Object.assign({}, btnO, { padding: "4px 12px" }) }, "‹"),
-            /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C", minWidth: 150, textAlign: "center" } }, now.toLocaleDateString("pt-PT", { month: "long", year: "numeric" })),
-            /* @__PURE__ */ React.createElement("button", { onClick: function() { if (isMesActual) return; var d = new Date(finAno, finMesIdx + 1, 1); setFinMesRef(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")); }, disabled: isMesActual, style: Object.assign({}, btnO, { padding: "4px 12px", opacity: isMesActual ? 0.4 : 1, cursor: isMesActual ? "default" : "pointer" }) }, "›"),
-            /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: isMesActual ? "#2E6DA4" : "#64748B", background: isMesActual ? "#EFF6FF" : "#F1F5F9", borderRadius: 6, padding: "2px 8px" } }, isMesActual ? "em curso" : "fechado")
-          )
-        : null
+        return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20 }) },
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 } },
+            /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "\uD83D\uDCCB Seguran\xE7a Social patronal"),
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
+              /* @__PURE__ */ React.createElement("button", { onClick: function() { setMesSSIdx(mesSSIdx - 1); }, style: Object.assign({}, btnO, { padding: "3px 10px" }) }, "\u2039"),
+              /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", minWidth: 100, textAlign: "center", textTransform: "capitalize" } }, nowSS.toLocaleDateString("pt-PT", { month: "long", year: "numeric" })),
+              /* @__PURE__ */ React.createElement("button", { onClick: function() { if (mesSSIdx < 0) setMesSSIdx(mesSSIdx + 1); }, style: Object.assign({}, btnO, { padding: "3px 10px", opacity: mesSSIdx < 0 ? 1 : 0.4 }) }, "\u203A")
+            )
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 14 } }, "Obriga\xE7\xE3o mensal \u2014 o total que entregas \xE0 Seguran\xE7a Social: a parte patronal (23,75%) mais a parte do trabalhador (11%) que ret\xE9ns. S\xF3 a parte patronal entra no custo de m\xE3o-de-obra."),
+          /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 } },
+            /* @__PURE__ */ React.createElement("div", null,
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, "A entregar este m\xEAs"),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, contratoEmps.length, " colaborador", contratoEmps.length !== 1 ? "es" : "", " a contrato", ssGerencia > 0 ? (ordGerEstimado ? " + ger\xEAncia (estimada)" : " + ger\xEAncia") : "")
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: "#2E6DA4" } }, fmt(totalSS)),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 2 } }, "Patronal ", fmt(ssPatronal), " + Trabalhador ", fmt(ss11))
+            )
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 } },
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "Colaboradores a contrato: ", /* @__PURE__ */ React.createElement("b", null, fmt(ssColabs))),
+            ssGerencia > 0 ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: ordGerEstimado ? "#B45309" : "#64748B" } }, "Ordenado da ger\xEAncia: ", /* @__PURE__ */ React.createElement("b", null, fmt(ssGerencia)), ordGerEstimado ? " \u26A0 \xFAltimo m\xEAs (define o deste m\xEAs)" : "") : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#DC2626" } }, "\u26A0 Ordenado da ger\xEAncia n\xE3o definido")
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#CBD5E1", marginTop: 8 } }, "23,75% sobre o sal\xE1rio efectivo de cada um")
+        );
+      })()
     ),
-    React.createElement("div", { role: "tablist", style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(165px,1fr))", gap: 10, marginBottom: 18 } }, FIN_ABAS.map(function(t) {
-      var on = finTab === t[0] || (t[0] === "geral" && finTab === "relatorio_mensal");
-      return React.createElement("button", { key: t[0], role: "tab", "aria-selected": on, onClick: function() { setFinTab(t[0]); }, style: { padding: "11px 15px", borderRadius: 12, border: "1.5px solid " + (on ? "#1A3A5C" : "#DCE5EE"), background: on ? "#1A3A5C" : "#fff", color: on ? "#fff" : "#1A3A5C", cursor: "pointer", textAlign: "left", fontFamily: "inherit" } },
-        React.createElement("div", { style: { fontSize: 15, fontWeight: 800 } }, t[1]), React.createElement("div", { style: { fontSize: 12, marginTop: 2, color: on ? "#DCE8F4" : "#64748B" } }, t[2]));
-    })),
-    colabsSemCustoGlobal.length > 0 && finTab !== "ano" && finTab !== "relatorio_mensal" && /* @__PURE__ */ React.createElement("div", { style: { background: "#FEF3C7", border: "2px solid #F59E0B", borderRadius: 10, padding: "12px 16px", marginBottom: 16, display: "flex", alignItems: "flex-start", gap: 10 } },
-      /* @__PURE__ */ React.createElement("span", { style: { fontSize: 20, flexShrink: 0 } }, "\u26A0"),
-      /* @__PURE__ */ React.createElement("div", null,
-        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 13, color: "#92400E" } }, colabsSemCustoGlobal.length === 1 ? "1 colaborador sem dados de RH est\xE1 a afectar as margens" : colabsSemCustoGlobal.length + " colaboradores sem dados de RH est\xE3o a afectar as margens"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#78350F", marginTop: 2 } }, "As margens dos clientes onde ", colabsSemCustoGlobal.length === 1 ? "este colaborador aparece" : "estes colaboradores aparecem", " est\xE3o sobrestimadas (custo a contar como 0\u20AC): ", colabsSemCustoGlobal.join(", "), ". Preenche os dados de RH em Colaboradores para corrigir.")
+
+    finTab === "relatorio_mensal" && /* @__PURE__ */ React.createElement(RelatorioMensal, null),
+    finTab === "graficos" && /* @__PURE__ */ React.createElement("div", null,
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center", marginBottom: 14, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4, background: "#F1F5F9", borderRadius: 10, padding: 4 } }, [6, 12, 24].map(function(pp) { return /* @__PURE__ */ React.createElement("button", { key: pp, onClick: function() { setChartPer(pp); }, style: { border: "none", background: chartPer === pp ? "#1A3A5C" : "transparent", color: chartPer === pp ? "#fff" : "#64748B", fontSize: 12, fontWeight: 700, padding: "7px 14px", borderRadius: 8, cursor: "pointer" } }, (pp === 24 ? "2 anos" : pp + " meses")); })), /* @__PURE__ */ React.createElement("label", { onClick: function() { setChartCmp(!chartCmp); }, style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, color: "#1A3A5C", cursor: "pointer" } }, /* @__PURE__ */ React.createElement("span", { style: { width: 36, height: 20, borderRadius: 999, background: chartCmp ? "#2E6DA4" : "#CBD5E1", position: "relative", flexShrink: 0, display: "inline-block" } }, /* @__PURE__ */ React.createElement("span", { style: { position: "absolute", top: 2, left: chartCmp ? 18 : 2, width: 16, height: 16, borderRadius: "50%", background: "#fff" } })), "Comparar (homólogo)")),
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "Evolu\xE7\xE3o \u2014 " + (chartPer === 24 ? "2 anos" : "\xFAltimos " + chartPer + " meses")),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+            [["fatSemIva", "Factura\xE7\xE3o", "#2E6DA4"], ["despTotal", "Despesas", "#EF4444"], ["margem", "Margem", "#16A34A"]].map(function(m) {
+              var isOn = chartMetricas.indexOf(m[0]) !== -1;
+              return /* @__PURE__ */ React.createElement("button", { key: m[0], onClick: function() {
+                setChartMetricas(function(p) { return isOn ? p.filter(function(x) { return x !== m[0]; }) : p.concat([m[0]]); });
+              }, style: { padding: "5px 12px", borderRadius: 8, border: "1.5px solid " + (isOn ? m[2] : "#E2EBF4"), background: isOn ? m[2] + "18" : "#fff", color: isOn ? m[2] : "#94A3B8", fontSize: 12, fontWeight: 700, cursor: "pointer" } }, m[1]);
+            })
+          )
+        ),
+        chartMetricas.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Selecciona pelo menos uma métrica.") :
+        /* @__PURE__ */ React.createElement(ChartCanvas, { type: "line", height: 260, data: {
+          labels: mdView.map(function(m) { return m.mAno; }),
+          datasets: (function() { var sel = [["fatSemIva", "Factura\xE7\xE3o", "#2E6DA4"], ["despTotal", "Despesas", "#EF4444"], ["margem", "Margem", "#16A34A"]].filter(function(m) { return chartMetricas.indexOf(m[0]) !== -1; }); var out = sel.map(function(m) { return { label: m[1], data: mdView.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], backgroundColor: m[2] + "22", tension: 0.3, fill: false, spanGaps: true }; }); if (mdPrev.length) sel.forEach(function(m) { out.push({ label: m[1] + " (ano anterior)", data: mdPrev.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], borderDash: [5, 4], backgroundColor: "transparent", tension: 0.3, fill: false, pointRadius: 0, spanGaps: true }); }); return out; })()
+        }, options: { plugins: { legend: { position: "bottom" } } } }),
+      ),
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
+        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Factura\xE7\xE3o vs Recebido \u2014 " + (chartPer === 24 ? "2 anos" : "\xFAltimos " + chartPer + " meses")),
+        /* @__PURE__ */ React.createElement(ChartCanvas, { type: "bar", height: 260, data: {
+          labels: mdView.map(function(m) { return m.mAno; }),
+          datasets: [
+            { label: "Facturado", data: mdView.map(function(m) { return m.fatSemIva.toFixed(2); }), backgroundColor: "#2E6DA4", borderRadius: 6 },
+            { label: "Recebido", data: mdView.map(function(m) { return m.rec == null ? null : m.rec.toFixed(2); }), backgroundColor: "#38B6D8", borderRadius: 6 }
+          ]
+        }, options: { plugins: { legend: { position: "bottom" } }, scales: { y: { beginAtZero: true } } } }),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 8 } }, "Recebido dispon\xEDvel s\xF3 a partir de Ago/2026, sem IVA.")
+      ),
+      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 } },
+        /* @__PURE__ */ React.createElement("div", { style: card },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Custos por categoria (do per\xEDodo \u2014 s\xF3 ao vivo)"),
+          Object.keys(custosCatPer).length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Sem custos no per\xEDodo (ao vivo).") :
+          /* @__PURE__ */ React.createElement(ChartCanvas, { type: "doughnut", height: 260, data: {
+            labels: Object.keys(custosCatPer),
+            datasets: [{ data: Object.values(custosCatPer).map(function(v) { return v.toFixed(2); }), backgroundColor: ["#2E6DA4", "#F97316", "#16A34A", "#7C3AED", "#F59E0B", "#EF4444", "#0369A1", "#B45309", "#0F766E"] }]
+          }, options: { plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 10 } } } } } })
+        ),
+        /* @__PURE__ */ React.createElement("div", { style: card },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Margem por cliente \u2014 top 8 (do per\xEDodo, s\xF3 ao vivo)"),
+          margensClientePer.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Sem dados no per\xEDodo (ao vivo).") :
+          (function() {
+            var top8 = margensClientePer.slice().sort(function(a, b) { return b.margem - a.margem; }).slice(0, 8);
+            return /* @__PURE__ */ React.createElement(ChartCanvas, { type: "bar", height: 260, data: {
+              labels: top8.map(function(c) { return c.name.length > 14 ? c.name.slice(0, 14) + "\u2026" : c.name; }),
+              datasets: [{ label: "Margem (\u20AC)", data: top8.map(function(c) { return c.margem.toFixed(2); }), backgroundColor: top8.map(function(c) { return c.margem >= 0 ? "#16A34A" : "#EF4444"; }), borderRadius: 6 }]
+            }, options: { indexAxis: "y", plugins: { legend: { display: false } } } });
+          })()
+        )
       )
     ),
-    finTab === "relatorio_mensal" && React.createElement("div", null,
-      React.createElement("button", { onClick: function() { setFinTab("geral"); }, style: Object.assign({}, btnO, { marginBottom: 14 }) }, "‹ Voltar a Este mês"),
-      React.createElement(RelatorioMensal, { ano: finAno, mes: finMesIdx })),
-    finTab === "geral" && (function() {
-      var k = contaMes, ganha = k.margem >= 0, mesN = now.toLocaleDateString("pt-PT", { month: "long" }), ate = isMesActual ? ", até hoje" : "";
-      var porCli = Object.keys(k.porCliente).map(function(g) { return k.porCliente[g]; });
-      function lista(campo) { return porCli.filter(function(l) { return l[campo] > 0.004; }).sort(function(a, b) { return b[campo] - a[campo]; }).map(function(l) { return { n: l.nome, s: campo === "semIva" ? (l.tipo === "mensal" ? "avença, " : l.tipo === "orcamento" ? "obra, " : "") + l.visitas + (l.visitas === 1 ? " serviço" : " serviços") : null, v: l[campo], go: campo === "semIva" ? null : function() { abrirContaCorrente(l.id); } }; }); }
-      var equipa = custosColab.filter(function(c) { return c.custoAteHoje > 0.004; }).sort(function(a, b) { return b.custoAteHoje - a.custoAteHoje; }).map(function(c) { return { n: c.emp.name, s: c.tipo === "Recibo Verde" ? "recibo verde" : null, v: c.custoAteHoje }; });
-      if (k.gerencia > 0) equipa.push({ n: "Gerência", s: "com Segurança Social", v: k.gerencia });
-      var desp = despesas.filter(function(d) { return !d.is_stock; }).sort(function(a, b) { return finCustoDespesa(b) - finCustoDespesa(a); }).map(function(d) { return { n: d.descricao || d.fornecedor_nome || d.categoria || "Despesa", s: [d.descricao ? d.fornecedor_nome : null, (d.data || "").split("-").reverse().slice(0, 2).join("/")].filter(Boolean).join(", "), v: finCustoDespesa(d) }; });
-      var prod = {}; (finX ? finX.stock : []).forEach(function(m) { if ((m.created_at || "").slice(0, 7) !== k.ym) return; var n = m.tipo === "ajuste" ? "Acertos de contagem" : m.produto_nome || "Produto"; prod[n] = (prod[n] || 0) + (m.tipo === "ajuste" ? -1 : 1) * (parseFloat(m.quantidade) || 0) * (parseFloat(m.valor_unitario) || 0); });
-      var mat = Object.keys(prod).filter(function(n) { return Math.abs(prod[n]) > 0.004; }).map(function(n) { return { n: n, v: prod[n] }; }).sort(function(a, b) { return b.v - a.v; });
-      var h = finX && !k.corrente && finX.hist[k.ym];
-      var acum = dadosAnuais && dadosAnuais.ano === finAno ? dadosAnuais.margem.filter(function(x) { return x.operou; }) : [];
-      var acV = acum.length ? acum[acum.length - 1].acumulado : 0, acF = acum.reduce(function(t, x) { return t + x.fatSemIva; }, 0);
-      function cartao(l, v, sub, cor) { return React.createElement("div", { style: Object.assign({}, card, { marginBottom: 0, padding: 16 }) }, React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "#64748B" } }, l), React.createElement("div", { style: { fontSize: 25, fontWeight: 900, color: cor || "#1A3A5C", margin: "3px 0" } }, fmt(v)), React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", lineHeight: 1.45 } }, sub)); }
-      var tit = { fontSize: 14, fontWeight: 800, color: "#1A3A5C", marginBottom: 4 };
-      return React.createElement("div", null,
-        React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 10 } }, React.createElement("button", { onClick: function() { setFinTab("relatorio_mensal"); }, style: btnO }, "PDF do mês")),
-        k.fatSemIva === 0 && k.custos === 0 ? React.createElement(FinResposta, { neutro: true, titulo: "Ainda não há nada em " + mesN + ".", texto: "Assim que houver serviços feitos, a resposta aparece aqui." }) :
-        React.createElement(FinResposta, { mau: !ganha, titulo: ganha ? "Sim. Em " + mesN + ate + (isMesActual ? ", estás a ganhar dinheiro." : " ganhaste dinheiro.") : "Não. Em " + mesN + ate + (isMesActual ? ", estás a perder dinheiro." : " perdeste dinheiro."), texto: k.fatSemIva > 0 ? (isMesActual ? "Por cada 100 € que faturas, gastas " : "Por cada 100 € que faturaste, gastaste ") + fmt(Math.round(k.custos / k.fatSemIva * 10000) / 100) + "." : "Já há custos, mas ainda não há serviços faturados." }),
-        h && React.createElement("div", { style: { fontSize: 13, color: "#475569", background: "#FFF8E8", border: "1px solid #F3DDA6", borderRadius: 10, padding: "10px 14px", marginBottom: 16 } }, "Este mês tem valores fechados à mão no histórico: faturado ", fmt(parseFloat(h.faturado) || 0), ", custos ", fmt(parseFloat(h.despesas) || 0), ". São esses que contam no separador Ano."),
-        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(230px,1fr))", gap: 14, marginBottom: 14 } },
-          cartao("Faturado", k.fatSemIva, "visitas " + fmt(k.visitas) + " + avenças " + fmt(k.avencas) + " + obras " + fmt(k.obras)),
-          cartao("Custos", k.custos, finPct(k.custos, k.fatSemIva) + " do faturado"),
-          cartao("Margem", k.margem, finPct(k.margem, k.fatSemIva) + " do faturado", ganha ? "#0F6E56" : "#B42318")),
-        React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(330px,1fr))", gap: 14, alignItems: "start", marginBottom: 14 } },
-          React.createElement("div", { style: Object.assign({}, card, { marginBottom: 0, padding: 18 }) }, React.createElement("div", { style: tit }, "De onde vem"),
-            React.createElement(FinLinha, { l: "Faturado", s: "por cliente, sem IVA", v: k.fatSemIva, itens: lista("semIva") }),
-            React.createElement(FinLinha, { l: "Mão de obra", s: "ordenados, recibos verdes e gerência", v: k.mo, itens: equipa }),
-            React.createElement(FinLinha, { l: "Despesas", s: "sem o IVA que recuperas", v: k.despesas, itens: desp }),
-            React.createElement(FinLinha, { l: "Material gasto", s: "o que saiu do stock", v: k.material, itens: mat, ultima: true })),
-          React.createElement("div", { style: Object.assign({}, card, { marginBottom: 0, padding: 18 }) }, React.createElement("div", { style: tit }, "Dinheiro dos clientes, com IVA"),
-            React.createElement(FinLinha, { l: "Recebido deste mês", s: finPct(k.recebido, k.recebido + k.falta) + " do que há a receber", v: k.recebido, cor: "#0F6E56", itens: lista("recebido") }),
-            React.createElement(FinLinha, { l: "Falta receber deste mês", v: k.falta, itens: lista("falta") }),
-            React.createElement(FinLinha, { l: isMesActual ? "Em atraso de meses anteriores" : "Em atraso no total", s: isMesActual ? null : "todos os meses fechados, já com este", v: dividaTotalAcumulada, cor: dividaTotalAcumulada > 0.004 ? "#B42318" : null, itens: dividaPorCliente.map(function(d) { return { n: d.nome, s: d.dias != null ? "há " + d.dias + " dias" : null, v: d.valor, go: function() { abrirContaCorrente(d.id); } }; }), ultima: true }))),
-        k.prevSemIva > 0.004 && React.createElement("div", { style: { fontSize: 13.5, color: "#475569", marginBottom: 14 } }, "Ainda por fazer este mês: ", React.createElement("b", null, fmt(k.prevSemIva)), " em serviços marcados. Não entram nas contas de cima."),
-        acum.length > 0 && React.createElement("button", { onClick: function() { setAnoSelecionado(finAno); setFinTab("ano"); }, style: Object.assign({}, card, { marginBottom: 0, padding: "14px 18px", width: "100%", border: "none", display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", fontFamily: "inherit", textAlign: "left", gap: 12 }) },
-          React.createElement("span", { style: { fontSize: 14, fontWeight: 700, color: "#1A3A5C" } }, "Margem acumulada em ", finAno), React.createElement("b", { style: { fontSize: 17, whiteSpace: "nowrap", color: acV >= 0 ? "#0F6E56" : "#B42318" } }, fmt(acV), " · ", finPct(acV, acF), " ›")));
-    })(),
-    finTab === "clientes" && React.createElement("div", null,
-      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 14 } },
-        React.createElement("div", { style: { display: "flex", gap: 8 } }, [["deve", "Quem me deve"], ["lucro", "Quem me dá lucro"]].map(function(v) { var on = cliVista === v[0]; return React.createElement("button", { key: v[0], "aria-pressed": on, onClick: function() { setCliVista(v[0]); }, style: { padding: "9px 16px", borderRadius: 999, border: "1.5px solid " + (on ? "#2E6DA4" : "#DCE5EE"), background: on ? "#EFF6FF" : "#fff", color: on ? "#1A3A5C" : "#64748B", fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" } }, v[1]); })),
-        cliVista === "deve" && /* @__PURE__ */ React.createElement("button", { onClick: function() {
-          var lines = ["FATURAÇÃO — " + now.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }).toUpperCase(), ""];
-          clientes.filter(function(c) { return !c.cliente_principal_id; }).forEach(function(c) {
-            var jobs = jobsDoGrupo(c, monthJobsAll);
-            var isMensal = c.tipo_faturacao === "mensal";
-            if (!jobs.length && !isMensal) return;
-            var horas = jobs.reduce(function(s, j) { return s + horasReais(j.t1, j.t2) * ((j.team || []).length || 1); }, 0);
-            var calc = calcValorFaturacao(c, jobs, horas);
-            var iva = c.iva_type === "autoliquida\xE7\xE3o" ? "Autoliquidação" : "23%";
-            lines.push(c.name + " \u2014 " + fmt(calc.valor) + " s/IVA (" + iva + ")");
-          });
-          lines.push("");
-          lines.push("Faturado: " + fmt(contaMes.emitir) + " | Pago: " + fmt(contaMes.recebido) + " | Por pagar: " + fmt(fatMesData.porPagar) + " | Projecção: " + fmt(fatMesData.projecao));
-          navigator.clipboard.writeText(lines.join("\n")).then(function() { alert("Resumo copiado!"); });
-        }, style: Object.assign({}, btnO, { fontSize: 12 }) }, "Copiar resumo")),
-      cliVista === "deve" ? (function() {
-        var atr = {}; dividaPorCliente.forEach(function(d) { atr[d.id] = d; });
-        var linhas = clientes.filter(function(c) { return !c.cliente_principal_id && (contaMes.porCliente[c.id] || atr[c.id]); }).map(function(c) { var l = contaMes.porCliente[c.id] || { emitir: 0, recebido: 0, falta: 0 }, a = atr[c.id]; return { id: c.id, nome: c.name, tipo: c.tipo_faturacao === "mensal" ? "avença" : c.tipo_faturacao === "orcamento" ? "obra" : "por visita", emitir: l.emitir, recebido: l.recebido, falta: l.falta, atraso: a ? a.valor : 0, dias: a ? a.dias : null }; })
-          .filter(function(l) { return !faturaSearch || l.nome.toLowerCase().indexOf(faturaSearch.toLowerCase()) !== -1; }).sort(function(a, b) { return b.atraso - a.atraso || b.falta - a.falta || a.nome.localeCompare(b.nome, "pt"); });
-        var th = { textAlign: "right", padding: "10px 12px", fontSize: 12, fontWeight: 700, color: "#64748B", whiteSpace: "nowrap" }, td = { textAlign: "right", padding: "11px 12px", fontSize: 14, whiteSpace: "nowrap" }, mesN = now.toLocaleDateString("pt-PT", { month: "long" });
-        function v(x, cor) { return x > 0.004 ? React.createElement("b", { style: { color: cor } }, fmt(x)) : React.createElement("span", { style: { color: "#64748B" } }, "—"); }
-        var nA = dividaPorCliente.length;
-        return React.createElement("div", null,
-          React.createElement(FinResposta, { mau: nA > 0, titulo: nA ? nA + (nA === 1 ? " cliente está em atraso." : " clientes estão em atraso.") : "Ninguém está em atraso.", texto: "Em atraso é o que ficou por pagar de meses já fechados. De " + mesN + " faltam receber " + fmt(contaMes.falta) + ".", valor: fmt(dividaTotalAcumulada), sub: "em atraso, com IVA" }),
-          React.createElement("input", { "aria-label": "Procurar cliente", style: Object.assign({}, inp, { marginBottom: 12, maxWidth: 320 }), placeholder: "Procurar cliente", value: faturaSearch, onChange: function(e) { setFaturaSearch(e.target.value); } }),
-          React.createElement("div", { style: Object.assign({}, card, { padding: 6, overflowX: "auto" }) }, React.createElement("table", { style: { width: "100%", borderCollapse: "collapse" } },
-            React.createElement("thead", null, React.createElement("tr", { style: { borderBottom: "2px solid #DCE5EE" } }, React.createElement("th", { style: Object.assign({}, th, { textAlign: "left" }) }, "Cliente"), ["Faturado em " + mesN, "Recebido", "Falta de " + mesN, "Em atraso"].map(function(h) { return React.createElement("th", { key: h, style: th }, h); }))),
-            React.createElement("tbody", null, linhas.map(function(l) { return React.createElement("tr", { key: l.id, onClick: function() { abrirContaCorrente(l.id); }, style: { borderBottom: "1px solid #EEF2F6", cursor: "pointer", background: l.atraso > 0.004 ? "#FFF8F7" : "transparent" } },
-              React.createElement("td", { style: Object.assign({}, td, { textAlign: "left", whiteSpace: "normal" }) }, React.createElement("button", { style: { background: "none", border: "none", padding: 0, font: "inherit", fontWeight: 700, color: "#1A3A5C", cursor: "pointer", textAlign: "left" } }, l.nome), React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, l.tipo)),
-              React.createElement("td", { style: td }, v(l.emitir, "#1A3A5C")), React.createElement("td", { style: td }, v(l.recebido, "#0F6E56")),
-              React.createElement("td", { style: td }, l.emitir > 0.004 && l.falta <= 0.004 ? React.createElement("span", { style: { color: "#0F6E56", fontWeight: 700 } }, "✓ pago") : v(l.falta, "#1A3A5C")),
-              React.createElement("td", { style: td }, v(l.atraso, "#B42318"), l.dias != null && React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "há ", l.dias, " dias"))); })),
-            !faturaSearch && React.createElement("tfoot", null, React.createElement("tr", { style: { borderTop: "2px solid #DCE5EE", fontWeight: 900, color: "#1A3A5C" } }, React.createElement("td", { style: Object.assign({}, td, { textAlign: "left" }) }, "Total"), [contaMes.emitir, contaMes.recebido, contaMes.falta, dividaTotalAcumulada].map(function(x, i) { return React.createElement("td", { key: i, style: td }, fmt(x)); }))))),
-          React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", marginTop: 8 } }, "Valores com IVA. Toca num cliente para abrir a conta corrente e registar um pagamento."));
-      })() : React.createElement("div", null,
-        margensPorCliente.length > 0 && (function() {
-          var soma = margensPorCliente.reduce(function(t, c) { return t + c.margem; }, 0), resto = soma - contaMes.margem;
-          return React.createElement("div", { style: Object.assign({}, card, { padding: 18, marginBottom: 16 }) }, React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: "#1A3A5C", marginBottom: 6 } }, "Como estas margens dão a margem do mês"),
-            [["Margem somada de todos os clientes", soma], [resto >= 0 ? "Menos o que nenhum cliente paga: gerência e horas pagas fora dos clientes" : "Mais o que ficou por repartir", -resto], ["Margem do mês", contaMes.margem]].map(function(r, i) { return React.createElement("div", { key: i, style: { display: "flex", justifyContent: "space-between", gap: 12, padding: "7px 0", fontSize: 14, borderTop: i === 2 ? "2px solid #DCE5EE" : "none", fontWeight: i === 2 ? 900 : 500, color: "#1A3A5C" } }, React.createElement("span", null, r[0]), React.createElement("b", { style: { whiteSpace: "nowrap" } }, fmt(r[1]))); }));
-        })(),
-        margensPorCliente.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#94A3B8" }) }, "Sem servi\xE7os conclu\xEDdos este m\xEAs.") :
-      /* @__PURE__ */ React.createElement("div", null,
-        /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, marginBottom: 16 } }, [
-          { l: "Receita total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.receita;},0)), c: "#2E6DA4" },
-          { l: "Custo MO total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.custoMO;},0)), c: "#EF4444" },
-          { l: "Margem média", v: margensPorCliente.length > 0 ? Math.round(margensPorCliente.reduce(function(s,c){return s+c.margemPct;},0)/margensPorCliente.length) + "%" : "—", c: "#16A34A" }
-        ].map(function(k) {
-          return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { padding: 14, marginBottom: 0 }) },
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, k.l),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v)
-          );
-        })),
-        selMargemCliente ? (function() {
-          var c = margensPorCliente.find(function(x) { return x.name === selMargemCliente; });
-          if (!c) return null;
-          var corMargem = c.margemPct >= 30 ? "#16A34A" : c.margemPct >= 15 ? "#F59E0B" : "#EF4444";
-          return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: "12px 16px" }) },
-            /* @__PURE__ */ React.createElement("button", { onClick: function() { setSelMargemCliente(null); }, style: Object.assign({}, btnO, { fontSize: 12, padding: "6px 12px", marginBottom: 14 }) }, "\u2190 Voltar"),
-            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
-              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 15, color: "#1A3A5C" } }, c.name),
-              /* @__PURE__ */ React.createElement("span", { style: { background: corMargem + "20", color: corMargem, borderRadius: 8, padding: "2px 10px", fontSize: 12, fontWeight: 800 } }, c.margemPct, "%")
-            ),
-            /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr", gap: 8 } },
-              [
-                { l: "Receita", v: fmt(c.receita), c: "#2E6DA4" },
-                { l: "Custo MO", v: fmt(c.custoMO), c: "#EF4444" },
-                { l: "Custos Op.", v: fmt(c.custosOp), c: "#F59E0B" },
-                { l: "Margem", v: fmt(c.margem), c: corMargem },
-                { l: "Serviços", v: c.jobs, c: "#64748B" }
-              ].map(function(k) {
-                return /* @__PURE__ */ React.createElement("div", { key: k.l, style: { background: "#F8FAFC", borderRadius: 6, padding: "6px 8px", textAlign: "center" } },
-                  /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase" } }, k.l),
-                  /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 800, color: k.c } }, k.v)
-                );
+    finTab === "anual" && /* @__PURE__ */ React.createElement("div", null,
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 4 } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C" } }, "Relat\xF3rio Anual \u2014 ", anoSelecionado),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setAnoSelecionado(anoSelecionado - 1); }, style: Object.assign({}, btnO, { padding: "6px 12px", fontSize: 12 }) }, "\u2190 ", anoSelecionado - 1),
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setAnoSelecionado(anoSelecionado + 1); }, disabled: anoSelecionado >= now.getFullYear(), style: Object.assign({}, btnO, { padding: "6px 12px", fontSize: 12, opacity: anoSelecionado >= now.getFullYear() ? 0.4 : 1 }) }, anoSelecionado + 1, " \u2192"),
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setVerComparacaoAnual(!verComparacaoAnual); }, style: Object.assign({}, btnO, { padding: "6px 12px", fontSize: 12, background: verComparacaoAnual ? "#EFF6FF" : "#fff" }) }, verComparacaoAnual ? "\u2713 " : "", "Comparar com ", anoSelecionado - 1)
+          )
+        ),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8" } }, "Baseado em servi\xE7os conclu\xEDdos, aven\xE7as inclu\xEDdas, valores sem IVA \u2014 despesas incluem m\xE3o de obra, ger\xEAncia e material gasto")
+      ),
+      loadingAnual || !dadosAnuais ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#94A3B8" }) }, "A carregar...") :
+      (function() {
+        var d = dadosAnuais;
+        var totalAtual = d.atual[11].acumulado;
+        var totalAnterior = d.anterior[11].acumulado;
+        var totalDespAtual = d.despesasAtual[11].acumulado;
+        var totalDespAnterior = d.despesasAnterior[11].acumulado;
+        var crescimento = totalAnterior > 0 ? Math.round((totalAtual - totalAnterior) / totalAnterior * 1000) / 10 : null;
+        var mesesNomes = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+        var melhorMes = d.atual.reduce(function(best, m) { return m.valor > best.valor ? m : best; }, d.atual[0]);
+        // ---- Bolo de margem acumulada (só meses de operação) ----
+        var mg = d.margem;
+        var mgOper = mg.filter(function(x) { return x.operou; });
+        var boloValor = mgOper.length ? mgOper[mgOper.length - 1].acumulado : 0;
+        var boloFat = mgOper.reduce(function(s, x) { return s + x.fatSemIva; }, 0);
+        var boloPct = boloFat > 0 ? Math.round(boloValor / boloFat * 1000) / 10 : 0;
+        var boloPos = boloValor >= 0;
+        var primOper = mgOper.length ? mesesNomes[mgOper[0].mes] : null;
+        var ultOper = mgOper.length ? mesesNomes[mgOper[mgOper.length - 1].mes] : null;
+        var hojeM = (/* @__PURE__ */ new Date()).getMonth();
+        var hojeA = (/* @__PURE__ */ new Date()).getFullYear();
+        var boloCard = /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 20, marginBottom: 14, background: boloPos ? "#F0FDF4" : "#FEF2F2", border: "1.5px solid " + (boloPos ? "#BBF7D0" : "#FECACA") }) },
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", fontWeight: 800, letterSpacing: .6, textTransform: "uppercase", marginBottom: 8 } }, "🎯 Margem acumulada — opera\xE7\xE3o ", anoSelecionado),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 14, flexWrap: "wrap" } },
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 38, fontWeight: 900, lineHeight: 1, color: boloPos ? "#16A34A" : "#EF4444" } }, (boloPos ? "+" : "") + fmt(boloValor)),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 800, color: boloPos ? "#16A34A" : "#EF4444", background: boloPos ? "#DCFCE7" : "#FEE2E2", borderRadius: 9, padding: "4px 11px" } }, (boloPos ? "+" : "") + boloPct + "%")
+          ),
+          mgOper.length ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", marginTop: 9, fontWeight: 600 } }, primOper, " → ", ultOper, " ", anoSelecionado, " · ", mgOper.length, " ", mgOper.length === 1 ? "m\xEAs" : "meses", " de opera\xE7\xE3o") : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8", marginTop: 9 } }, "Ainda sem meses de opera\xE7\xE3o neste ano."),
+          mgOper.length ? /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap", fontSize: 12 } },
+            /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 8, padding: "6px 10px", fontWeight: 700, color: "#334155" } }, /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B", fontWeight: 600, fontSize: 11, display: "block" } }, "Faturado s/IVA acum."), fmt(boloFat)),
+            /* @__PURE__ */ React.createElement("div", { style: { color: "#94A3B8", fontSize: 16, alignSelf: "center" } }, "−"),
+            /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 8, padding: "6px 10px", fontWeight: 700, color: "#334155" } }, /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B", fontWeight: 600, fontSize: 11, display: "block" } }, "Despesas acum. (c/ m\xE3o de obra)"), fmt(boloFat - boloValor)),
+            /* @__PURE__ */ React.createElement("div", { style: { color: "#94A3B8", fontSize: 16, alignSelf: "center" } }, "="),
+            /* @__PURE__ */ React.createElement("div", { style: { background: boloPos ? "#F0FDF4" : "#FEF2F2", border: "1px solid " + (boloPos ? "#BBF7D0" : "#FECACA"), borderRadius: 8, padding: "6px 10px", fontWeight: 800, color: boloPos ? "#16A34A" : "#EF4444" } }, /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B", fontWeight: 600, fontSize: 11, display: "block" } }, "Margem acum."), (boloPos ? "+" : "") + fmt(boloValor))
+          ) : null
+        );
+        var miniTable = /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 13, marginBottom: 10, color: "#1A3A5C" } }, "Margem m\xEAs a m\xEAs — o que soma para o bolo"),
+          /* @__PURE__ */ React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 12 } },
+            /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { style: { borderBottom: "2px solid #E2EBF4" } },
+              ["M\xEAs", "Faturado s/IVA", "Despesas (c/ MO)", "Margem", "Acumulado"].map(function(h, hi) {
+                return /* @__PURE__ */ React.createElement("th", { key: h, style: { textAlign: hi === 0 ? "left" : "right", padding: "7px 8px", fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, h);
               })
-            ),
-            /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6, background: "#F1F5F9", borderRadius: 4, height: 6 } },
-              /* @__PURE__ */ React.createElement("div", { style: { background: corMargem, height: "100%", borderRadius: 4, width: Math.max(0, Math.min(100, c.margemPct)) + "%" } })
-            ),
-            (c.semCusto && c.semCusto.length > 0) && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 10, background: "#FEF3C7", border: "1px solid #F59E0B", borderRadius: 8, padding: "8px 12px", fontSize: 12, color: "#92400E", fontWeight: 600 } }, "\u26A0 Margem pode estar sobrestimada \u2014 ", c.semCusto.join(", "), c.semCusto.length === 1 ? " sem custo definido (conta como 0\u20AC). Preenche os dados de RH para corrigir." : " sem custo definido (contam como 0\u20AC). Preenche os dados de RH para corrigir."),
-            c.isOrcamento && c.horasEstimadas > 0 && (function() {
-              var pctHoras = Math.round(c.horasCliente / c.horasEstimadas * 100);
-              var corHoras = pctHoras >= 100 ? "#EF4444" : pctHoras >= 80 ? "#F59E0B" : "#16A34A";
-              return /* @__PURE__ */ React.createElement("div", { style: { marginTop: 10, paddingTop: 10, borderTop: "1px solid #F1F5F9" } },
-                /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 3 } },
-                  /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B", fontWeight: 600 } }, "Horas da obra: ", c.horasCliente.toFixed(1), "h / ", c.horasEstimadas, "h estimadas"),
-                  /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, color: corHoras } }, pctHoras, "%", pctHoras >= 100 && " \u26A0 derrapagem")
-                ),
-                /* @__PURE__ */ React.createElement("div", { style: { background: "#F1F5F9", borderRadius: 4, height: 6 } }, /* @__PURE__ */ React.createElement("div", { style: { background: corHoras, height: "100%", borderRadius: 4, width: Math.min(100, pctHoras) + "%" } }))
-              );
-            })()
-          );
-        })() :
-        /* @__PURE__ */ React.createElement("input", { style: Object.assign({}, inp, { maxWidth: 260, marginBottom: 14 }), placeholder: "Pesquisar cliente...", value: margemSearch, onChange: function(e) { setMargemSearch(e.target.value); } }),
-        /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 12 } },
-          margensPorCliente.slice().filter(function(c) { return !margemSearch || c.name.toLowerCase().indexOf(margemSearch.toLowerCase()) !== -1; }).sort(function(a, b) { return b.margemPct - a.margemPct; }).map(function(c) {
-            var semPreco = c.receita === 0 && !c.isOrcamento;
-            var corMargem = semPreco ? "#F59E0B" : (c.margemPct >= 30 ? "#16A34A" : c.margemPct >= 15 ? "#F59E0B" : "#EF4444");
-            return /* @__PURE__ */ React.createElement("div", { key: c.name, onClick: function() { setSelMargemCliente(c.name); }, style: { border: "1px solid " + (semPreco ? "#FDE68A" : "#E2EBF4"), borderLeft: "4px solid " + corMargem, background: semPreco ? "#FFFBEB" : "#fff", borderRadius: 10, padding: "12px 14px", cursor: "pointer" } },
-              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: "#1A3A5C", marginBottom: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, c.name),
-              /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, fmt(c.receita)),
-                semPreco
-                  ? /* @__PURE__ */ React.createElement("span", { style: { background: "#FEF3C7", color: "#92400E", borderRadius: 8, padding: "2px 10px", fontSize: 11, fontWeight: 800 } }, "\u26A0 sem pre\xE7o")
-                  : /* @__PURE__ */ React.createElement("span", { style: { background: corMargem + "20", color: corMargem, borderRadius: 8, padding: "2px 10px", fontSize: 12, fontWeight: 800 } }, c.margemPct, "%")
-              ),
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 4 } }, c.jobs, " servi\xE7o", c.jobs !== 1 ? "s" : ""),
-              (function() {
-                // Precisa de 3 servicos picados para o numero dizer alguma coisa.
-                if (!c.jobsPicados || c.jobsPicados < 3 || c.jobs === 0 || c.receita <= 0) return null;
-                var ag = c.horasAgendComPic / c.jobsPicados;
-                var pi = c.horasPicadas / c.jobsPicados;
-                if (ag <= 0 || pi <= 0) return null;
-                var valVisita = c.receita / c.jobs;
-                var contratado = parseFloat(c.pph) || 0;
-                var efect = valVisita / pi;
-                var cobertura = Math.round(c.jobsPicados / c.jobs * 100);
-                var desvioT = Math.round((pi - ag) / ag * 100);
-                var corE = pi <= ag * 0.90 ? { bg: "#E5F4E4", fg: "#166534" }
-                         : pi <= ag * 1.05 ? { bg: "#EFF6FF", fg: "#1D4ED8" }
-                         : { bg: "#FBEBEB", fg: "#991B1B" };
-                var num = function(v) { return v.toFixed(2).replace(".", ","); };
-                return /* @__PURE__ */ React.createElement(React.Fragment, null,
-                  /* @__PURE__ */ React.createElement("div", { style: { height: 1, background: "#F1F5F9", margin: "9px 0 8px" } }),
-                  /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "#64748B", gap: 8 } },
-                    /* @__PURE__ */ React.createElement("span", null,
-                      "agendado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(ag), "h"),
-                      " \xB7 picado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(pi), "h"),
-                      " ", /* @__PURE__ */ React.createElement("b", { style: { color: corE.fg } }, (desvioT > 0 ? "+" : "") + desvioT + "%"),
-                      cobertura < 70 ? /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontSize: 9.5, color: "#B45309", marginTop: 2 } },
-                        "picagem em s\xF3 ", cobertura, "% dos servi\xE7os") : null
-                    ),
-                    /* @__PURE__ */ React.createElement("span", { style: { background: corE.bg, color: corE.fg, borderRadius: 7, padding: "3px 9px", fontWeight: 800, whiteSpace: "nowrap" } },
-                      num(efect), " \u20AC/h", contratado > 1 ? " de " + num(contratado) : "")
-                  )
+            )),
+            /* @__PURE__ */ React.createElement("tbody", null,
+              mgOper.map(function(x) {
+                var pos = x.margem >= 0;
+                var ehCorrente = x.mes === hojeM && anoSelecionado === hojeA;
+                return /* @__PURE__ */ React.createElement("tr", { key: x.mes, style: { borderBottom: "1px solid #F1F5F9" } },
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "7px 8px", fontWeight: 600 } }, mesesNomes[x.mes], ehCorrente ? /* @__PURE__ */ React.createElement("span", { style: { color: "#94A3B8", fontWeight: 600 } }, " · em curso") : null),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "7px 8px", textAlign: "right", fontWeight: 700, color: "#1A3A5C" } }, fmt(x.fatSemIva)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "7px 8px", textAlign: "right", color: "#EF4444" } }, fmt(x.desp)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "7px 8px", textAlign: "right", fontWeight: 800, color: pos ? "#16A34A" : "#EF4444" } }, (pos ? "+" : "") + fmt(x.margem)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "7px 8px", textAlign: "right", fontWeight: 700, color: x.acumulado >= 0 ? "#16A34A" : "#EF4444" } }, (x.acumulado >= 0 ? "+" : "") + fmt(x.acumulado))
                 );
-              })(),
-              semPreco && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#92400E", background: "#FEF3C7", borderRadius: 5, padding: "3px 7px", marginTop: 5, fontWeight: 700 } }, "\u26A0 Falta lan\xE7ar o pre\xE7o na ficha do cliente"),
-              (c.semCusto && c.semCusto.length > 0) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#92400E", background: "#FEF3C7", borderRadius: 5, padding: "2px 6px", marginTop: 5, display: "inline-block", fontWeight: 700 } }, "\u26A0 margem sobrestimada")
+              }).concat(mgOper.length ? [
+                /* @__PURE__ */ React.createElement("tr", { key: "tot", style: { borderTop: "2px solid #E2EBF4" } },
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "9px 8px", fontWeight: 900 } }, "Bolo"),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "9px 8px", textAlign: "right", fontWeight: 900 } }, fmt(boloFat)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "9px 8px", textAlign: "right", fontWeight: 900, color: "#EF4444" } }, fmt(boloFat - boloValor)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "9px 8px", textAlign: "right", fontWeight: 900, color: boloPos ? "#16A34A" : "#EF4444" } }, (boloPos ? "+" : "") + fmt(boloValor)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "9px 8px", textAlign: "right", fontWeight: 900, color: boloPos ? "#16A34A" : "#EF4444" } }, (boloPos ? "+" : "") + boloPct + "%")
+                )
+              ] : [])
+            )
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 9, lineHeight: 1.5 } }, "Meses sem opera\xE7\xE3o ficam de fora do bolo, para o n\xFAmero n\xE3o mentir.")
+        );
+        return /* @__PURE__ */ React.createElement("div", null,
+          boloCard,
+          miniTable,
+          /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: verComparacaoAnual ? "1fr 1fr 1fr" : "1fr 1fr", gap: 12, marginBottom: 16 } },
+            /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 16, textAlign: "center" }) },
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, "Facturado ", anoSelecionado),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalAtual)),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 6 } }, "Despesas: ", fmt(totalDespAtual))
+            ),
+            verComparacaoAnual && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 16, textAlign: "center" }) },
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, "Facturado ", anoSelecionado - 1),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#64748B" } }, fmt(totalAnterior)),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 6 } }, "Despesas: ", fmt(totalDespAnterior))
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 16, textAlign: "center", background: crescimento === null ? "#fff" : crescimento >= 0 ? "#F0FDF4" : "#FEF2F2" }) },
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, verComparacaoAnual ? "Crescimento" : "Margem acum. " + anoSelecionado),
+              verComparacaoAnual ?
+                /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: crescimento === null ? "#94A3B8" : crescimento >= 0 ? "#16A34A" : "#EF4444" } }, crescimento === null ? "\u2014" : (crescimento >= 0 ? "+" : "") + crescimento + "%") :
+                /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: boloPos ? "#16A34A" : "#EF4444" } }, (boloPos ? "+" : "") + fmt(boloValor))
+            )
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: card },
+            /* @__PURE__ */ React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: 12 } },
+              /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", { style: { borderBottom: "2px solid #E2EBF4" } },
+                ["Mês", "Facturado " + anoSelecionado, verComparacaoAnual ? "Facturado " + (anoSelecionado - 1) : null, verComparacaoAnual ? "Var." : null, "Despesas", "Acumulado"].filter(Boolean).map(function(h) {
+                  return /* @__PURE__ */ React.createElement("th", { key: h, style: { textAlign: h === "Mês" ? "left" : "right", padding: "8px 8px", fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, h);
+                })
+              )),
+              /* @__PURE__ */ React.createElement("tbody", null, d.atual.map(function(mObj, i) {
+                var mAnt = d.anterior[i];
+                var mDesp = d.despesasAtual[i];
+                var varMes = mAnt.valor > 0 ? Math.round((mObj.valor - mAnt.valor) / mAnt.valor * 1000) / 10 : null;
+                var isMelhor = mObj.mes === melhorMes.mes && mObj.valor > 0;
+                return /* @__PURE__ */ React.createElement("tr", { key: i, style: { borderBottom: "1px solid #F1F5F9", background: isMelhor ? "#F0FDF4" : "transparent" } },
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", fontWeight: 600 } }, mesesNomes[i], isMelhor && " \uD83C\uDFC6"),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", textAlign: "right", fontWeight: 700 } }, fmt(mObj.valor)),
+                  verComparacaoAnual && /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", textAlign: "right", color: "#94A3B8" } }, fmt(mAnt.valor)),
+                  verComparacaoAnual && /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", textAlign: "right", fontWeight: 700, color: varMes === null ? "#94A3B8" : varMes >= 0 ? "#16A34A" : "#EF4444" } }, varMes === null ? "\u2014" : (varMes >= 0 ? "+" : "") + varMes + "%"),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", textAlign: "right", color: "#EF4444" } }, fmt(mDesp.valor)),
+                  /* @__PURE__ */ React.createElement("td", { style: { padding: "8px 8px", textAlign: "right", color: "#64748B" } }, fmt(mObj.acumulado))
+                );
+              }))
+            )
+          )
+        );
+      })()
+    ),
+    finTab === "caixa" && /* @__PURE__ */ React.createElement("div", null,
+      !cashConfig ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40 }) },
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, marginBottom: 12 } }, "\uD83D\uDCB0"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C", marginBottom: 8 } }, "Configura o teu cash flow"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginBottom: 20 } }, "Define o saldo inicial e a data a partir da qual queres come\xE7ar a acompanhar."),
+        /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowCashSetup(true); }, style: btnG }, "Configurar agora")
+      ) : /* @__PURE__ */ React.createElement("div", null,
+        /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, textAlign: "center", padding: 24 }) },
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 6 } }, "Saldo actual"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 34, fontWeight: 900, color: saldoActual >= 0 ? "#16A34A" : "#EF4444" } }, fmt(saldoActual)),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 4 } }, "Desde ", new Date(cashConfig.data_inicio + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }), " \u2014 saldo inicial ", fmt(cashConfig.saldo_inicial))
+        ),
+        despesaMediaMensal > 0 && (function() {
+          var mesesFolego = saldoActual / despesaMediaMensal;
+          var cor = mesesFolego >= 6 ? "#16A34A" : mesesFolego >= 3 ? "#F59E0B" : "#EF4444";
+          var bg = mesesFolego >= 6 ? "#F0FDF4" : mesesFolego >= 3 ? "#FFFBEB" : "#FEF2F2";
+          return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, padding: 20, background: bg, border: "1.5px solid " + cor }) },
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 8 } }, "\u23F3 F\xF4lego Financeiro"),
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8 } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: cor } }, mesesFolego >= 99 ? "99+" : mesesFolego.toFixed(1)),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", fontWeight: 700 } }, "meses de f\xF4lego, ao ritmo actual de despesa")
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 6 } }, "Baseado numa despesa m\xE9dia mensal de ", fmt(despesaMediaMensal), " (\xFAltimos meses com dados completos, incluindo m\xE3o-de-obra)")
+          );
+        })(),
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 14 } },
+          /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowMov(true); }, style: btnG }, "+ Movimento")
+        ),
+        cashMovimentos.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 32, color: "#94A3B8" }) }, "Sem movimentos registados ainda.") :
+        /* @__PURE__ */ React.createElement("div", { style: card },
+          cashMovimentos.map(function(m, i) {
+            return /* @__PURE__ */ React.createElement("div", { key: m.id, style: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 0", borderBottom: i < cashMovimentos.length - 1 ? "1px solid #F1F5F9" : "none" } },
+              /* @__PURE__ */ React.createElement("div", null,
+                /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: "#1A3A5C" } }, m.descricao),
+                /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8" } }, new Date(m.data + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "short", year: "numeric" }))
+              ),
+              /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
+                /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, fontSize: 14, color: m.tipo === "entrada" ? "#16A34A" : "#EF4444" } }, m.tipo === "entrada" ? "+" : "\u2212", fmt(m.valor)),
+                /* @__PURE__ */ React.createElement("button", { onClick: function() { deleteMovimento(m.id); }, style: { background: "transparent", border: "none", color: "#EF4444", cursor: "pointer", fontSize: 14 } }, "\uD83D\uDDD1")
+              )
             );
           })
         )
-      ))),
-    finTab === "pagar" && (function() {
-      var ss = contaSS(0), hojeD = localDateStr(hojeReal);
-      var contr = custosColab.filter(function(c) { return c.recibo; }), ord = contr.reduce(function(t, c) { return t + (c.recibo.tipo === "RV" ? c.recibo.aPagar : c.recibo.liquido) + 0; }, 0);
-      var ger = custoOrdenadoGerenciaBase * 0.89;
-      var porPagar = (finX ? finX.despesas : despesas).filter(function(d) { return !d.pago && (d.data || "") <= (isMesActual ? "9999" : localDateStr(now)); }).sort(function(a, b) { return (a.data || "") < (b.data || "") ? -1 : 1; });
-      var forn = porPagar.reduce(function(t, d) { return t + (parseFloat(d.valor) || 0); }, 0), tot = ord + ger + ss.totalSS + forn, mesN = now.toLocaleDateString("pt-PT", { month: "long" });
-      return React.createElement("div", null,
-        React.createElement(FinResposta, { neutro: true, titulo: "De " + mesN + " tens " + fmt(tot) + " para pagar.", texto: (isMesActual ? "É uma previsão: conta com o mês trabalhado até ao fim. " : "") + "Inclui as faturas de fornecedores que ainda não marcaste como pagas.", valor: fmt(tot), sub: contaMes.fatComIva > 0 ? finPct(tot, contaMes.fatComIva) + " do faturado com IVA" : null }),
-        React.createElement("div", { style: Object.assign({}, card, { padding: 18, marginBottom: 16 }) },
-          React.createElement(FinLinha, { l: "Ordenados e recibos verdes", s: contr.length + (contr.length === 1 ? " pessoa" : " pessoas") + ", valor líquido", v: ord }, custosColab.length > 0 && (function() {
+      ),
+      /* @__PURE__ */ React.createElement("div", { style: { marginTop: 24 } },
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, "\uD83C\uDFAF Objectivos"),
+          /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowMeta(true); }, style: btnO }, "+ Objectivo")
+        ),
+        metas.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 32, color: "#94A3B8" }) }, "Sem objectivos definidos.") :
+        metas.map(function(meta) {
+          var actual = valorActualMeta(meta.tipo);
+          var pct = actual !== null ? Math.min(100, Math.max(0, Math.round(actual / meta.valor_alvo * 100))) : null;
+          var cor = pct === null ? "#64748B" : pct >= 100 ? "#16A34A" : pct >= 60 ? "#2E6DA4" : "#F59E0B";
+          var unidade = meta.tipo === "margem_lucro" ? "%" : "\u20AC";
+          return /* @__PURE__ */ React.createElement("div", { key: meta.id, style: Object.assign({}, card, { marginBottom: 12 }) },
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 } },
+              /* @__PURE__ */ React.createElement("div", null,
+                /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: cor, textTransform: "uppercase" } }, METit[meta.tipo] || meta.tipo),
+                /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, meta.titulo),
+                meta.data_alvo && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8" } }, "At\xE9 ", new Date(meta.data_alvo + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" }))
+              ),
+              /* @__PURE__ */ React.createElement("button", { onClick: function() { deleteMeta(meta.id); }, style: { background: "transparent", border: "none", color: "#EF4444", cursor: "pointer", fontSize: 14 } }, "\uD83D\uDDD1")
+            ),
+            actual !== null && /* @__PURE__ */ React.createElement("div", null,
+              /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700, marginBottom: 4 } },
+                /* @__PURE__ */ React.createElement("span", { style: { color: "#334155" } }, fmt(actual), unidade),
+                /* @__PURE__ */ React.createElement("span", { style: { color: cor } }, fmt(meta.valor_alvo), unidade, " \u2014 ", pct, "%")
+              ),
+              /* @__PURE__ */ React.createElement("div", { style: { background: "#F1F5F9", borderRadius: 4, height: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { background: cor, height: "100%", borderRadius: 4, width: pct + "%", transition: "width 0.3s" } }))
+            ),
+            meta.tipo !== "margem_lucro" && actual !== null && receitaMediaMensal > 0 && (function() {
+              var fluxoLiquido = receitaMediaMensal / 1.23 - despesaMediaMensal;
+              var falta = meta.valor_alvo - actual;
+              if (falta <= 0) return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#16A34A", fontWeight: 700, marginTop: 8 } }, "\u2713 Objectivo j\xE1 atingido!");
+              if (fluxoLiquido <= 0) return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#EF4444", marginTop: 8 } }, "\u26A0 Ao ritmo actual (despesa acima da receita), este objectivo n\xE3o est\xE1 a ser alcan\xE7ado.");
+              var mesesFalta = falta / fluxoLiquido;
+              return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 8 } }, "A este ritmo de poupan\xE7a (\u2248", fmt(fluxoLiquido), "/m\xEAs), atinges em \u2248 ", mesesFalta.toFixed(1), " meses");
+            })(),
+            meta.notas && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", marginTop: 8, fontStyle: "italic" } }, meta.notas)
+          );
+        })
+      ),
+      showCashSetup && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }, onClick: function() { setShowCashSetup(false); } },
+        /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 24, maxWidth: 400, width: "100%" }, onClick: function(e) { e.stopPropagation(); } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C", marginBottom: 16 } }, "Configurar Cash Flow"),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Saldo inicial (\u20AC)"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "number", step: "0.01", value: cashSetupForm.saldo_inicial, onChange: function(e) { setCashSetupForm(Object.assign({}, cashSetupForm, { saldo_inicial: e.target.value })); } })),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 20 } }, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Data de in\xEDcio"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "date", value: cashSetupForm.data_inicio, onChange: function(e) { setCashSetupForm(Object.assign({}, cashSetupForm, { data_inicio: e.target.value })); } })),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowCashSetup(false); }, style: Object.assign({}, btnX, { flex: 1 }) }, "Cancelar"),
+            /* @__PURE__ */ React.createElement("button", { onClick: setupCash, disabled: !cashSetupForm.saldo_inicial, style: Object.assign({}, btnG, { flex: 2 }) }, "Guardar")
+          )
+        )
+      ),
+      showMov && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }, onClick: function() { setShowMov(false); } },
+        /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 24, maxWidth: 420, width: "100%" }, onClick: function(e) { e.stopPropagation(); } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C", marginBottom: 16 } }, "Novo movimento"),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 14 } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setMovForm(Object.assign({}, movForm, { tipo: "entrada" })); }, style: { flex: 1, padding: 10, borderRadius: 8, border: "1.5px solid " + (movForm.tipo === "entrada" ? "#16A34A" : "#E2EBF4"), background: movForm.tipo === "entrada" ? "#DCFCE7" : "#fff", color: movForm.tipo === "entrada" ? "#15803D" : "#64748B", fontWeight: 700, fontSize: 13, cursor: "pointer" } }, "+ Entrada"),
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setMovForm(Object.assign({}, movForm, { tipo: "saida" })); }, style: { flex: 1, padding: 10, borderRadius: 8, border: "1.5px solid " + (movForm.tipo === "saida" ? "#EF4444" : "#E2EBF4"), background: movForm.tipo === "saida" ? "#FEE2E2" : "#fff", color: movForm.tipo === "saida" ? "#DC2626" : "#64748B", fontWeight: 700, fontSize: 13, cursor: "pointer" } }, "\u2212 Sa\xEDda")
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Descri\xE7\xE3o"), /* @__PURE__ */ React.createElement("input", { style: inp, value: movForm.descricao, onChange: function(e) { setMovForm(Object.assign({}, movForm, { descricao: e.target.value })); }, placeholder: "Ex: Transfer\xEAncia cliente X" })),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 20 } },
+            /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Valor (\u20AC)"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "number", step: "0.01", value: movForm.valor, onFocus: function(e) { e.target.select(); }, onChange: function(e) { setMovForm(Object.assign({}, movForm, { valor: e.target.value })); } })),
+            /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Data"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "date", value: movForm.data, onChange: function(e) { setMovForm(Object.assign({}, movForm, { data: e.target.value })); } }))
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowMov(false); }, style: Object.assign({}, btnX, { flex: 1 }) }, "Cancelar"),
+            /* @__PURE__ */ React.createElement("button", { onClick: addMovimento, disabled: !movForm.valor || !movForm.descricao.trim(), style: Object.assign({}, btnG, { flex: 2 }) }, "Guardar")
+          )
+        )
+      ),
+      showMeta && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }, onClick: function() { setShowMeta(false); } },
+        /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 24, maxWidth: 440, width: "100%", maxHeight: "85vh", overflowY: "auto" }, onClick: function(e) { e.stopPropagation(); } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C", marginBottom: 16 } }, "Novo objectivo"),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 12 } },
+            /* @__PURE__ */ React.createElement("label", { style: lbl }, "Tipo"),
+            /* @__PURE__ */ React.createElement("select", { style: inp, value: metaForm.tipo, onChange: function(e) { setMetaForm(Object.assign({}, metaForm, { tipo: e.target.value })); } },
+              Object.keys(METit).map(function(k) { return /* @__PURE__ */ React.createElement("option", { key: k, value: k }, METit[k]); })
+            )
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("label", { style: lbl }, "T\xEDtulo"), /* @__PURE__ */ React.createElement("input", { style: inp, value: metaForm.titulo, onChange: function(e) { setMetaForm(Object.assign({}, metaForm, { titulo: e.target.value })); }, placeholder: "Ex: Aumentar cash flow at\xE9 ao fim do ano" })),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 } },
+            /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Valor alvo", metaForm.tipo === "margem_lucro" ? " (%)" : " (\u20AC)"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "number", step: "0.01", value: metaForm.valor_alvo, onFocus: function(e) { e.target.select(); }, onChange: function(e) { setMetaForm(Object.assign({}, metaForm, { valor_alvo: e.target.value })); } })),
+            /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Data alvo (opcional)"), /* @__PURE__ */ React.createElement("input", { style: inp, type: "date", value: metaForm.data_alvo, onChange: function(e) { setMetaForm(Object.assign({}, metaForm, { data_alvo: e.target.value })); } }))
+          ),
+          /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 20 } }, /* @__PURE__ */ React.createElement("label", { style: lbl }, "Notas (opcional)"), /* @__PURE__ */ React.createElement("textarea", { style: Object.assign({}, inp, { minHeight: 60 }), value: metaForm.notas, onChange: function(e) { setMetaForm(Object.assign({}, metaForm, { notas: e.target.value })); } })),
+          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setShowMeta(false); }, style: Object.assign({}, btnX, { flex: 1 }) }, "Cancelar"),
+            /* @__PURE__ */ React.createElement("button", { onClick: addMeta, disabled: !metaForm.titulo.trim() || !metaForm.valor_alvo, style: Object.assign({}, btnG, { flex: 2 }) }, "Guardar")
+          )
+        )
+      )
+    ),
+    finTab === "colaboradores" && /* @__PURE__ */ React.createElement("div", null,
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, padding: 16, background: "#1A3A5C" }) },
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 16 } },
+          /* @__PURE__ */ React.createElement("div", null,
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.6)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Custo acumulado at\xE9 hoje" : "Custo do mês (fechado)"),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, fontWeight: 900, color: "#fff" } }, fmt(contaMes.mo))
+          ),
+          /* @__PURE__ */ React.createElement("div", null,
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.5)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Proje\xE7\xE3o mês completo" : "Total do mês"),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 800, color: "rgba(255,255,255,0.7)" } }, fmt(totalCustoMaoObra))
+          )
+        )
+      ),
+      custosColab.length > 0 && (function() {
         var contratos = custosColab.filter(function(c) { return c.recibo && c.recibo.tipo === "Contrato"; });
         var rvs = custosColab.filter(function(c) { return c.recibo && c.recibo.tipo === "RV"; });
         var totalPagar = contratos.reduce(function(s, c) { return s + (c.recibo.liquido || 0); }, 0) + rvs.reduce(function(s, c) { return s + (c.recibo.aPagar || 0); }, 0);
@@ -3082,8 +3262,8 @@ function Finance() {
             )
           )
         );
-      })()),
-          React.createElement(FinLinha, { l: "Ordenado da gerência", s: custoOrdenadoGerenciaBase > 0 ? "já sem os 11% da Segurança Social, antes de IRS" : "por definir neste mês: toca para pôr o valor", v: ger, cor: custoOrdenadoGerenciaBase > 0 ? null : "#B45309" }, /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, background: "#EFF6FF", border: "1.5px solid #2E6DA4" }) },
+      })(),
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, background: "#EFF6FF", border: "1.5px solid #2E6DA4" }) },
         /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 4 } }, "\uD83D\uDC54 Ordenado de Ger\xEAncia \u2014 este m\xEAs"),
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 10 } }, "Como o teu ordenado varia mês a mês, define aqui o valor deste mês. A app calcula sozinha a Seguran\xE7a Social patronal (23,75%) sobre este valor \u2014 n\xE3o precisas de o lan\xE7ar tamb\xE9m em Despesas."),
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" } },
@@ -3095,98 +3275,6 @@ function Finance() {
           custoOrdenadoGerenciaBase > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#1A3A5C" } },
             /* @__PURE__ */ React.createElement("div", null, "SS patronal (23,75%): ", /* @__PURE__ */ React.createElement("b", null, fmt(custoOrdenadoGerenciaSS))),
             /* @__PURE__ */ React.createElement("div", null, "Custo total: ", /* @__PURE__ */ React.createElement("b", null, fmt(custoOrdenadoGerenciaTotal)))
-          )
-        )
-      )),
-          React.createElement(FinLinha, { l: "Segurança Social", s: "a parte da empresa e a dos trabalhadores" + (ss.ordGerEstimado ? ", com a gerência do último mês" : ""), v: ss.totalSS }, (function() {
-        var ss = contaSS(mesSSIdx), contratoEmps = ss.contratoEmps, nowSS = ss.nowSS, ssGerencia = ss.ssGerencia, ordGerEstimado = ss.ordGerEstimado, ssColabs = ss.ssColabs, ssPatronal = ss.ssPatronal, ss11 = ss.ss11, totalSS = ss.totalSS;
-        return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20 }) },
-          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 } },
-            /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "\uD83D\uDCCB Seguran\xE7a Social patronal"),
-            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
-              /* @__PURE__ */ React.createElement("button", { onClick: function() { setMesSSIdx(mesSSIdx - 1); }, style: Object.assign({}, btnO, { padding: "3px 10px" }) }, "\u2039"),
-              /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", minWidth: 100, textAlign: "center", textTransform: "capitalize" } }, nowSS.toLocaleDateString("pt-PT", { month: "long", year: "numeric" })),
-              /* @__PURE__ */ React.createElement("button", { onClick: function() { if (mesSSIdx < 0) setMesSSIdx(mesSSIdx + 1); }, style: Object.assign({}, btnO, { padding: "3px 10px", opacity: mesSSIdx < 0 ? 1 : 0.4 }) }, "\u203A")
-            )
-          ),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 14 } }, "Obriga\xE7\xE3o mensal \u2014 o total que entregas \xE0 Seguran\xE7a Social: a parte patronal (23,75%) mais a parte do trabalhador (11%) que ret\xE9ns. S\xF3 a parte patronal entra no custo de m\xE3o-de-obra."),
-          /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 } },
-            /* @__PURE__ */ React.createElement("div", null,
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, "A entregar este m\xEAs"),
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, contratoEmps.length, " colaborador", contratoEmps.length !== 1 ? "es" : "", " a contrato", ssGerencia > 0 ? (ordGerEstimado ? " + ger\xEAncia (estimada)" : " + ger\xEAncia") : "")
-            ),
-            /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } },
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: "#2E6DA4" } }, fmt(totalSS)),
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10.5, color: "#94A3B8", marginTop: 2 } }, "Patronal ", fmt(ssPatronal), " + Trabalhador ", fmt(ss11))
-            )
-          ),
-          /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 } },
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "Colaboradores a contrato: ", /* @__PURE__ */ React.createElement("b", null, fmt(ssColabs))),
-            ssGerencia > 0 ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: ordGerEstimado ? "#B45309" : "#64748B" } }, "Ordenado da ger\xEAncia: ", /* @__PURE__ */ React.createElement("b", null, fmt(ssGerencia)), ordGerEstimado ? " \u26A0 \xFAltimo m\xEAs (define o deste m\xEAs)" : "") : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#DC2626" } }, "\u26A0 Ordenado da ger\xEAncia n\xE3o definido")
-          ),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#CBD5E1", marginTop: 8 } }, "23,75% sobre o sal\xE1rio efectivo de cada um")
-        );
-      })()),
-          React.createElement(FinLinha, { l: "Fornecedores", s: porPagar.length + (porPagar.length === 1 ? " fatura por pagar" : " faturas por pagar") + ", com IVA", v: forn, ultima: true, itens: porPagar.map(function(d) { return { n: d.fornecedor_nome || d.descricao || "Despesa", s: [d.nr_documento, (d.data || "").split("-").reverse().join("/")].filter(Boolean).join(", "), v: parseFloat(d.valor) || 0 }; }) }),
-          React.createElement("div", { style: { display: "flex", justifyContent: "space-between", borderTop: "2px solid #DCE5EE", paddingTop: 12, fontSize: 16, fontWeight: 900, color: "#1A3A5C" } }, React.createElement("span", null, "Total"), React.createElement("span", null, fmt(tot)))),
-        ivaTrimestre && React.createElement("div", { style: Object.assign({}, card, { padding: "6px 18px", marginBottom: 16 }) },
-          React.createElement(FinLinha, { l: ivaTrimestre.aEntregar >= 0 ? "IVA a guardar" : "IVA a teu favor", s: ivaTrimestre.label + ", fora do total de cima porque se paga por trimestre", v: Math.abs(ivaTrimestre.aEntregar), ultima: true }, ivaTrimestre && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20 }) },
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 16 } },
-      /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "\uD83E\uDDFE Apuramento de IVA \u2014 ", ivaTrimestre.label),
-      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
-        /* @__PURE__ */ React.createElement("button", { onClick: function() { setIvaTrimIdx(ivaTrimIdx - 1); }, style: Object.assign({}, btnO, { padding: "3px 10px" }) }, "\u2039"),
-        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#64748B", minWidth: 60, textAlign: "center" } }, ivaTrimestre.periodo),
-        /* @__PURE__ */ React.createElement("button", { onClick: function() { if (ivaTrimIdx < 0) setIvaTrimIdx(ivaTrimIdx + 1); }, style: Object.assign({}, btnO, { padding: "3px 10px", opacity: ivaTrimIdx < 0 ? 1 : 0.4 }) }, "\u203A")
-      )
-    ),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 } },
-      /* @__PURE__ */ React.createElement("div", { style: { background: "#F0FDF4", borderRadius: 10, padding: 14 } },
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#15803D", textTransform: "uppercase", marginBottom: 4 } }, "IVA que cobraste"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#16A34A" } }, fmt(ivaTrimestre.liquidado)),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas tuas facturas (liquidado)")
-      ),
-      /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: 14 } },
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#1E40AF", textTransform: "uppercase", marginBottom: 4 } }, "IVA que pagaste"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#2E6DA4" } }, fmt(ivaTrimestre.dedutivel)),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas compras/despesas (dedutível)")
-      )
-    ),
-    (function() {
-      var aEntregar = ivaTrimestre.aEntregar;
-      var entregar = aEntregar >= 0;
-      return /* @__PURE__ */ React.createElement("div", { style: { background: entregar ? "#FEF2F2" : "#F0FDF4", border: "2px solid " + (entregar ? "#EF4444" : "#16A34A"), borderRadius: 10, padding: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 } },
-        /* @__PURE__ */ React.createElement("div", null,
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, entregar ? "A entregar ao Estado" : "A recuperar / reportar"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, fmt(ivaTrimestre.liquidado), " cobrado \u2212 ", fmt(ivaTrimestre.dedutivel), " pago")
-        ),
-        /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } },
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: entregar ? "#EF4444" : "#16A34A" } }, fmt(Math.abs(aEntregar))),
-          entregar && aEntregar > 0 && /* @__PURE__ */ React.createElement("button", { onClick: function() { setIvaMostrarDivisao(!ivaMostrarDivisao); }, style: Object.assign({}, btnO, { fontSize: 11, padding: "4px 10px", marginTop: 6 }) }, ivaMostrarDivisao ? "Esconder divisão" : "Dividir por 3 meses")
-        )
-      );
-    })(),
-    ivaMostrarDivisao && ivaTrimestre.aEntregar > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 12, background: "#F8FAFC", borderRadius: 10, padding: 14 } },
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 10 } }, "Dividido em 3 prestações iguais"),
-      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10 } }, [1, 2, 3].map(function(n) {
-        return /* @__PURE__ */ React.createElement("div", { key: n, style: { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 8, padding: "10px 12px", textAlign: "center" } },
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginBottom: 3 } }, n + "ª prestação"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: "#1A3A5C" } }, fmt(ivaTrimestre.aEntregar / 3))
-        );
-      })),
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 8 } }, "Total: ", fmt(ivaTrimestre.aEntregar), " em tr\xEAs partes iguais.")
-    )
-  ))),
-        React.createElement("div", { style: Object.assign({}, card, { padding: "6px 18px" }) },
-          React.createElement(FinLinha, { l: "Quanto custa a equipa", s: "custo de cada pessoa, ocupação e acertos do prémio de assiduidade", v: contaMes.mo, ultima: true }, React.createElement("div", null,
-      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16, padding: 16, background: "#1A3A5C" }) },
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 16 } },
-          /* @__PURE__ */ React.createElement("div", null,
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.6)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Custo acumulado at\xE9 hoje" : "Custo do mês (fechado)"),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, fontWeight: 900, color: "#fff" } }, fmt(contaMes.mo))
-          ),
-          /* @__PURE__ */ React.createElement("div", null,
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.5)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Proje\xE7\xE3o mês completo" : "Total do mês"),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 800, color: "rgba(255,255,255,0.7)" } }, fmt(totalCustoMaoObra))
           )
         )
       ),
@@ -3298,85 +3386,251 @@ function Finance() {
             })
           )
         )
-      )))));
-    })(),
-    finTab === "ano" && React.createElement("div", null,
-      React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 14 } },
-        React.createElement("button", { "aria-label": "Ano anterior", onClick: function() { setAnoSelecionado(anoSelecionado - 1); }, style: Object.assign({}, btnO, { padding: "4px 12px" }) }, "‹"),
-        React.createElement("b", { style: { fontSize: 15, color: "#1A3A5C", minWidth: 60, textAlign: "center" } }, anoSelecionado),
-        React.createElement("button", { "aria-label": "Ano seguinte", disabled: anoSelecionado >= hojeReal.getFullYear(), onClick: function() { setAnoSelecionado(anoSelecionado + 1); }, style: Object.assign({}, btnO, { padding: "4px 12px", opacity: anoSelecionado >= hojeReal.getFullYear() ? 0.4 : 1 }) }, "›")),
-      loadingAnual || !dadosAnuais || dadosAnuais.ano !== anoSelecionado ? React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#64748B" }) }, "A carregar...") : (function() {
-        var d = dadosAnuais, a = anoSelecionado, N = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"], op = d.margem.filter(function(x) { return x.operou; });
-        var ult = op.length ? op[op.length - 1].mes : -1, emCurso = a === hojeReal.getFullYear();
-        var fatA = op.reduce(function(t, x) { return t + x.fatSemIva; }, 0), cus = op.reduce(function(t, x) { return t + x.desp; }, 0), mg = fatA - cus;
-        // So se compara o que e comparavel: os meses em que ha faturado nos dois anos.
-        var cmp = op.filter(function(x) { return d.anterior[x.mes].valor > 0; }), cA = cmp.reduce(function(t, x) { return t + x.fatSemIva; }, 0), cB = cmp.reduce(function(t, x) { return t + d.anterior[x.mes].valor; }, 0), va = cB > 0 ? Math.round((cA - cB) / cB * 1000) / 10 : null;
-        var th = { textAlign: "right", padding: "10px 10px", fontSize: 12, fontWeight: 700, color: "#64748B", whiteSpace: "nowrap" }, td = { textAlign: "right", padding: "10px 10px", fontSize: 13.5, whiteSpace: "nowrap" }, meses = d.margem.filter(function(x) { return x.operou || d.anterior[x.mes].valor > 0; });
-        function varia(x, y) { if (!(y > 0) || !(x > 0)) return "—"; var p = Math.round((x - y) / y * 1000) / 10; return React.createElement("b", { style: { color: p >= 0 ? "#0F6E56" : "#B42318" } }, (p >= 0 ? "+" : "") + p.toLocaleString("pt-PT") + "%"); }
-        return React.createElement("div", null,
-          React.createElement(FinResposta, { neutro: va === null, mau: va !== null && va < 0, titulo: va === null ? "Ainda não há " + (a - 1) + " para comparar." : va >= 0 ? "Melhor. Faturaste mais " + va.toLocaleString("pt-PT") + "% do que em " + (a - 1) + "." : "Pior. Faturaste menos " + Math.abs(va).toLocaleString("pt-PT") + "% do que em " + (a - 1) + ".",
-            texto: va === null ? "Em " + a + " faturaste " + fmt(fatA) + " em " + op.length + (op.length === 1 ? " mês." : " meses.") : fmt(cA) + " em " + a + ", " + fmt(cB) + " em " + (a - 1) + ", nos mesmos " + cmp.length + (cmp.length === 1 ? " mês." : " meses."), valor: fmt(mg), sub: "de margem em " + a + ", " + finPct(mg, fatA) }),
-          React.createElement("div", { style: Object.assign({}, card, { padding: 6, overflowX: "auto", marginBottom: 16 }) }, React.createElement("table", { style: { width: "100%", borderCollapse: "collapse" } },
-            React.createElement("thead", null, React.createElement("tr", { style: { borderBottom: "2px solid #DCE5EE" } }, React.createElement("th", { style: Object.assign({}, th, { textAlign: "left" }) }, "Mês"), ["Faturado " + a, "Faturado " + (a - 1), "Diferença", "Custos", "Margem", "% do faturado", "Margem acumulada"].map(function(h) { return React.createElement("th", { key: h, style: th }, h); }))),
-            React.createElement("tbody", null, meses.map(function(x) { var c = x.margem >= 0 ? "#0F6E56" : "#B42318"; return React.createElement("tr", { key: x.mes, style: { borderBottom: "1px solid #EEF2F6" } },
-              React.createElement("td", { style: Object.assign({}, td, { textAlign: "left", fontWeight: 700, color: "#1A3A5C" }) }, N[x.mes], emCurso && x.mes === hojeReal.getMonth() ? React.createElement("span", { style: { color: "#64748B", fontWeight: 500 } }, " em curso") : null),
-              React.createElement("td", { style: Object.assign({}, td, { fontWeight: 700, color: "#1A3A5C" }) }, x.operou ? fmt(x.fatSemIva) : "—"), React.createElement("td", { style: Object.assign({}, td, { color: "#64748B" }) }, d.anterior[x.mes].valor > 0 ? fmt(d.anterior[x.mes].valor) : "—"), React.createElement("td", { style: td }, varia(x.fatSemIva, d.anterior[x.mes].valor)),
-              React.createElement("td", { style: td }, x.operou ? fmt(x.desp) : "—"), React.createElement("td", { style: Object.assign({}, td, { fontWeight: 800, color: c }) }, x.operou ? fmt(x.margem) : "—"), React.createElement("td", { style: Object.assign({}, td, { color: c }) }, x.operou ? finPct(x.margem, x.fatSemIva) : "—"), React.createElement("td", { style: Object.assign({}, td, { color: "#1A3A5C" }) }, x.operou ? fmt(x.acumulado) : "—")); })),
-            React.createElement("tfoot", null, React.createElement("tr", { style: { borderTop: "2px solid #DCE5EE", fontWeight: 900, color: "#1A3A5C" } }, React.createElement("td", { style: Object.assign({}, td, { textAlign: "left" }) }, "Total"), React.createElement("td", { style: td }, fmt(fatA)), React.createElement("td", { style: td }, d.anterior[11].acumulado > 0 ? fmt(d.anterior[11].acumulado) : "—"), React.createElement("td", { style: td }, ""), React.createElement("td", { style: td }, fmt(cus)), React.createElement("td", { style: td }, fmt(mg)), React.createElement("td", { style: td }, finPct(mg, fatA)), React.createElement("td", { style: td }, ""))))),
-          React.createElement("div", { style: { fontSize: 12.5, color: "#64748B", margin: "-6px 0 18px" } }, "Tudo sem IVA. Os custos incluem mão de obra, gerência, despesas e material gasto."));
-      })(),
-      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center", marginBottom: 14, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4, background: "#F1F5F9", borderRadius: 10, padding: 4 } }, [6, 12, 24].map(function(pp) { return /* @__PURE__ */ React.createElement("button", { key: pp, onClick: function() { setChartPer(pp); }, style: { border: "none", background: chartPer === pp ? "#1A3A5C" : "transparent", color: chartPer === pp ? "#fff" : "#64748B", fontSize: 12, fontWeight: 700, padding: "7px 14px", borderRadius: 8, cursor: "pointer" } }, (pp === 24 ? "2 anos" : pp + " meses")); })), /* @__PURE__ */ React.createElement("label", { onClick: function() { setChartCmp(!chartCmp); }, style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, color: "#1A3A5C", cursor: "pointer" } }, /* @__PURE__ */ React.createElement("span", { style: { width: 36, height: 20, borderRadius: 999, background: chartCmp ? "#2E6DA4" : "#CBD5E1", position: "relative", flexShrink: 0, display: "inline-block" } }, /* @__PURE__ */ React.createElement("span", { style: { position: "absolute", top: 2, left: chartCmp ? 18 : 2, width: 16, height: 16, borderRadius: "50%", background: "#fff" } })), "Comparar (homólogo)")),
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 14 } },
-          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "Evolu\xE7\xE3o \u2014 " + (chartPer === 24 ? "2 anos" : "\xFAltimos " + chartPer + " meses")),
-          /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
-            [["fatSemIva", "Factura\xE7\xE3o", "#2E6DA4"], ["despTotal", "Despesas", "#EF4444"], ["margem", "Margem", "#16A34A"]].map(function(m) {
-              var isOn = chartMetricas.indexOf(m[0]) !== -1;
-              return /* @__PURE__ */ React.createElement("button", { key: m[0], onClick: function() {
-                setChartMetricas(function(p) { return isOn ? p.filter(function(x) { return x !== m[0]; }) : p.concat([m[0]]); });
-              }, style: { padding: "5px 12px", borderRadius: 8, border: "1.5px solid " + (isOn ? m[2] : "#E2EBF4"), background: isOn ? m[2] + "18" : "#fff", color: isOn ? m[2] : "#94A3B8", fontSize: 12, fontWeight: 700, cursor: "pointer" } }, m[1]);
-            })
-          )
-        ),
-        chartMetricas.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Selecciona pelo menos uma métrica.") :
-        /* @__PURE__ */ React.createElement(ChartCanvas, { type: "line", height: 260, data: {
-          labels: mdView.map(function(m) { return m.mAno; }),
-          datasets: (function() { var sel = [["fatSemIva", "Factura\xE7\xE3o", "#2E6DA4"], ["despTotal", "Despesas", "#EF4444"], ["margem", "Margem", "#16A34A"]].filter(function(m) { return chartMetricas.indexOf(m[0]) !== -1; }); var out = sel.map(function(m) { return { label: m[1], data: mdView.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], backgroundColor: m[2] + "22", tension: 0.3, fill: false, spanGaps: true }; }); if (mdPrev.length) sel.forEach(function(m) { out.push({ label: m[1] + " (ano anterior)", data: mdPrev.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], borderDash: [5, 4], backgroundColor: "transparent", tension: 0.3, fill: false, pointRadius: 0, spanGaps: true }); }); return out; })()
-        }, options: { plugins: { legend: { position: "bottom" } } } }),
-      ),
-      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
-        /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Factura\xE7\xE3o vs Recebido \u2014 " + (chartPer === 24 ? "2 anos" : "\xFAltimos " + chartPer + " meses")),
-        /* @__PURE__ */ React.createElement(ChartCanvas, { type: "bar", height: 260, data: {
-          labels: mdView.map(function(m) { return m.mAno; }),
-          datasets: [
-            { label: "Facturado", data: mdView.map(function(m) { return m.fatSemIva.toFixed(2); }), backgroundColor: "#2E6DA4", borderRadius: 6 },
-            { label: "Recebido", data: mdView.map(function(m) { return m.rec == null ? null : m.rec.toFixed(2); }), backgroundColor: "#38B6D8", borderRadius: 6 }
-          ]
-        }, options: { plugins: { legend: { position: "bottom" } }, scales: { y: { beginAtZero: true } } } }),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 8 } }, "Os dois sem IVA. Nos meses de antes da app s\xF3 h\xE1 faturado.")
-      ),
-      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(300px,1fr))", gap: 16 } },
-        /* @__PURE__ */ React.createElement("div", { style: card },
-          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Custos por categoria"),
-          Object.keys(custosCatPer).length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Sem custos no per\xEDodo (ao vivo).") :
-          /* @__PURE__ */ React.createElement(ChartCanvas, { type: "doughnut", height: 260, data: {
-            labels: Object.keys(custosCatPer),
-            datasets: [{ data: Object.values(custosCatPer).map(function(v) { return v.toFixed(2); }), backgroundColor: ["#2E6DA4", "#F97316", "#16A34A", "#7C3AED", "#F59E0B", "#EF4444", "#0369A1", "#B45309", "#0F766E"] }]
-          }, options: { plugins: { legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 10 } } } } } })
-        ),
-        /* @__PURE__ */ React.createElement("div", { style: card },
-          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Os 8 clientes com mais margem"),
-          margensClientePer.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 40, fontSize: 12 } }, "Sem dados no per\xEDodo (ao vivo).") :
-          (function() {
-            var top8 = margensClientePer.slice().sort(function(a, b) { return b.margem - a.margem; }).slice(0, 8);
-            return /* @__PURE__ */ React.createElement(ChartCanvas, { type: "bar", height: 260, data: {
-              labels: top8.map(function(c) { return c.name.length > 14 ? c.name.slice(0, 14) + "\u2026" : c.name; }),
-              datasets: [{ label: "Margem (\u20AC)", data: top8.map(function(c) { return c.margem.toFixed(2); }), backgroundColor: top8.map(function(c) { return c.margem >= 0 ? "#16A34A" : "#EF4444"; }), borderRadius: 6 }]
-            }, options: { indexAxis: "y", plugins: { legend: { display: false } } } });
-          })()
+      )
+    ),
+    finTab === "clientes" && /* @__PURE__ */ React.createElement("div", null,
+      margensPorCliente.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#94A3B8" }) }, "Sem servi\xE7os conclu\xEDdos este m\xEAs.") :
+      /* @__PURE__ */ React.createElement("div", null,
+        /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, marginBottom: 16 } }, [
+          { l: "Receita total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.receita;},0)), c: "#2E6DA4" },
+          { l: "Custo MO total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.custoMO;},0)), c: "#EF4444" },
+          { l: "Margem média", v: margensPorCliente.length > 0 ? Math.round(margensPorCliente.reduce(function(s,c){return s+c.margemPct;},0)/margensPorCliente.length) + "%" : "—", c: "#16A34A" }
+        ].map(function(k) {
+          return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { padding: 14, marginBottom: 0 }) },
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, k.l),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v)
+          );
+        })),
+        selMargemCliente ? (function() {
+          var c = margensPorCliente.find(function(x) { return x.name === selMargemCliente; });
+          if (!c) return null;
+          var corMargem = c.margemPct >= 30 ? "#16A34A" : c.margemPct >= 15 ? "#F59E0B" : "#EF4444";
+          return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: "12px 16px" }) },
+            /* @__PURE__ */ React.createElement("button", { onClick: function() { setSelMargemCliente(null); }, style: Object.assign({}, btnO, { fontSize: 12, padding: "6px 12px", marginBottom: 14 }) }, "\u2190 Voltar"),
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 15, color: "#1A3A5C" } }, c.name),
+              /* @__PURE__ */ React.createElement("span", { style: { background: corMargem + "20", color: corMargem, borderRadius: 8, padding: "2px 10px", fontSize: 12, fontWeight: 800 } }, c.margemPct, "%")
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr", gap: 8 } },
+              [
+                { l: "Receita", v: fmt(c.receita), c: "#2E6DA4" },
+                { l: "Custo MO", v: fmt(c.custoMO), c: "#EF4444" },
+                { l: "Custos Op.", v: fmt(c.custosOp), c: "#F59E0B" },
+                { l: "Margem", v: fmt(c.margem), c: corMargem },
+                { l: "Serviços", v: c.jobs, c: "#64748B" }
+              ].map(function(k) {
+                return /* @__PURE__ */ React.createElement("div", { key: k.l, style: { background: "#F8FAFC", borderRadius: 6, padding: "6px 8px", textAlign: "center" } },
+                  /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#94A3B8", fontWeight: 700, textTransform: "uppercase" } }, k.l),
+                  /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 800, color: k.c } }, k.v)
+                );
+              })
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6, background: "#F1F5F9", borderRadius: 4, height: 6 } },
+              /* @__PURE__ */ React.createElement("div", { style: { background: corMargem, height: "100%", borderRadius: 4, width: Math.max(0, Math.min(100, c.margemPct)) + "%" } })
+            ),
+            (c.semCusto && c.semCusto.length > 0) && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 10, background: "#FEF3C7", border: "1px solid #F59E0B", borderRadius: 8, padding: "8px 12px", fontSize: 12, color: "#92400E", fontWeight: 600 } }, "\u26A0 Margem pode estar sobrestimada \u2014 ", c.semCusto.join(", "), c.semCusto.length === 1 ? " sem custo definido (conta como 0\u20AC). Preenche os dados de RH para corrigir." : " sem custo definido (contam como 0\u20AC). Preenche os dados de RH para corrigir."),
+            c.isOrcamento && c.horasEstimadas > 0 && (function() {
+              var pctHoras = Math.round(c.horasCliente / c.horasEstimadas * 100);
+              var corHoras = pctHoras >= 100 ? "#EF4444" : pctHoras >= 80 ? "#F59E0B" : "#16A34A";
+              return /* @__PURE__ */ React.createElement("div", { style: { marginTop: 10, paddingTop: 10, borderTop: "1px solid #F1F5F9" } },
+                /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 3 } },
+                  /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B", fontWeight: 600 } }, "Horas da obra: ", c.horasCliente.toFixed(1), "h / ", c.horasEstimadas, "h estimadas"),
+                  /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, color: corHoras } }, pctHoras, "%", pctHoras >= 100 && " \u26A0 derrapagem")
+                ),
+                /* @__PURE__ */ React.createElement("div", { style: { background: "#F1F5F9", borderRadius: 4, height: 6 } }, /* @__PURE__ */ React.createElement("div", { style: { background: corHoras, height: "100%", borderRadius: 4, width: Math.min(100, pctHoras) + "%" } }))
+              );
+            })()
+          );
+        })() :
+        /* @__PURE__ */ React.createElement("input", { style: Object.assign({}, inp, { maxWidth: 260, marginBottom: 14 }), placeholder: "Pesquisar cliente...", value: margemSearch, onChange: function(e) { setMargemSearch(e.target.value); } }),
+        /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 12 } },
+          margensPorCliente.slice().filter(function(c) { return !margemSearch || c.name.toLowerCase().indexOf(margemSearch.toLowerCase()) !== -1; }).sort(function(a, b) { return b.margemPct - a.margemPct; }).map(function(c) {
+            var semPreco = c.receita === 0 && !c.isOrcamento;
+            var corMargem = semPreco ? "#F59E0B" : (c.margemPct >= 30 ? "#16A34A" : c.margemPct >= 15 ? "#F59E0B" : "#EF4444");
+            return /* @__PURE__ */ React.createElement("div", { key: c.name, onClick: function() { setSelMargemCliente(c.name); }, style: { border: "1px solid " + (semPreco ? "#FDE68A" : "#E2EBF4"), borderLeft: "4px solid " + corMargem, background: semPreco ? "#FFFBEB" : "#fff", borderRadius: 10, padding: "12px 14px", cursor: "pointer" } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: "#1A3A5C", marginBottom: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, c.name),
+              /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, fmt(c.receita)),
+                semPreco
+                  ? /* @__PURE__ */ React.createElement("span", { style: { background: "#FEF3C7", color: "#92400E", borderRadius: 8, padding: "2px 10px", fontSize: 11, fontWeight: 800 } }, "\u26A0 sem pre\xE7o")
+                  : /* @__PURE__ */ React.createElement("span", { style: { background: corMargem + "20", color: corMargem, borderRadius: 8, padding: "2px 10px", fontSize: 12, fontWeight: 800 } }, c.margemPct, "%")
+              ),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 4 } }, c.jobs, " servi\xE7o", c.jobs !== 1 ? "s" : ""),
+              (function() {
+                // Precisa de 3 servicos picados para o numero dizer alguma coisa.
+                if (!c.jobsPicados || c.jobsPicados < 3 || c.jobs === 0 || c.receita <= 0) return null;
+                var ag = c.horasAgendComPic / c.jobsPicados;
+                var pi = c.horasPicadas / c.jobsPicados;
+                if (ag <= 0 || pi <= 0) return null;
+                var valVisita = c.receita / c.jobs;
+                var contratado = parseFloat(c.pph) || 0;
+                var efect = valVisita / pi;
+                var cobertura = Math.round(c.jobsPicados / c.jobs * 100);
+                var desvioT = Math.round((pi - ag) / ag * 100);
+                var corE = pi <= ag * 0.90 ? { bg: "#E5F4E4", fg: "#166534" }
+                         : pi <= ag * 1.05 ? { bg: "#EFF6FF", fg: "#1D4ED8" }
+                         : { bg: "#FBEBEB", fg: "#991B1B" };
+                var num = function(v) { return v.toFixed(2).replace(".", ","); };
+                return /* @__PURE__ */ React.createElement(React.Fragment, null,
+                  /* @__PURE__ */ React.createElement("div", { style: { height: 1, background: "#F1F5F9", margin: "9px 0 8px" } }),
+                  /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "#64748B", gap: 8 } },
+                    /* @__PURE__ */ React.createElement("span", null,
+                      "agendado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(ag), "h"),
+                      " \xB7 picado ", /* @__PURE__ */ React.createElement("b", { style: { color: "#334155" } }, num(pi), "h"),
+                      " ", /* @__PURE__ */ React.createElement("b", { style: { color: corE.fg } }, (desvioT > 0 ? "+" : "") + desvioT + "%"),
+                      cobertura < 70 ? /* @__PURE__ */ React.createElement("span", { style: { display: "block", fontSize: 9.5, color: "#B45309", marginTop: 2 } },
+                        "picagem em s\xF3 ", cobertura, "% dos servi\xE7os") : null
+                    ),
+                    /* @__PURE__ */ React.createElement("span", { style: { background: corE.bg, color: corE.fg, borderRadius: 7, padding: "3px 9px", fontWeight: 800, whiteSpace: "nowrap" } },
+                      num(efect), " \u20AC/h", contratado > 1 ? " de " + num(contratado) : "")
+                  )
+                );
+              })(),
+              semPreco && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#92400E", background: "#FEF3C7", borderRadius: 5, padding: "3px 7px", marginTop: 5, fontWeight: 700 } }, "\u26A0 Falta lan\xE7ar o pre\xE7o na ficha do cliente"),
+              (c.semCusto && c.semCusto.length > 0) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#92400E", background: "#FEF3C7", borderRadius: 5, padding: "2px 6px", marginTop: 5, display: "inline-block", fontWeight: 700 } }, "\u26A0 margem sobrestimada")
+            );
+          })
         )
-      )),
-    contaCorrenteAberta && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 600, padding: 20 }, onClick: function() { setContaCorrenteAberta(false); } },
+      )
+    ),
+    finTab === "faturacao" && /* @__PURE__ */ React.createElement("div", null,
+      // Cabeçalho + exportação
+      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 } },
+        /* @__PURE__ */ React.createElement("div", null,
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C" } }, "Faturação"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, now.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }))
+        ),
+        /* @__PURE__ */ React.createElement("button", { onClick: function() {
+          var lines = ["FATURAÇÃO — " + now.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }).toUpperCase(), ""];
+          clientes.filter(function(c) { return !c.cliente_principal_id; }).forEach(function(c) {
+            var jobs = jobsDoGrupo(c, monthJobsAll);
+            var isMensal = c.tipo_faturacao === "mensal";
+            if (!jobs.length && !isMensal) return;
+            var horas = jobs.reduce(function(s, j) { return s + horasReais(j.t1, j.t2) * ((j.team || []).length || 1); }, 0);
+            var calc = calcValorFaturacao(c, jobs, horas);
+            var iva = c.iva_type === "autoliquida\xE7\xE3o" ? "Autoliquidação" : "23%";
+            lines.push(c.name + " \u2014 " + fmt(calc.valor) + " s/IVA (" + iva + ")");
+          });
+          lines.push("");
+          lines.push("Faturado: " + fmt(fatMesData.faturado) + " | Pago: " + fmt(fatMesData.pago) + " | Por pagar: " + fmt(fatMesData.porPagar) + " | Projecção: " + fmt(fatMesData.projecao));
+          navigator.clipboard.writeText(lines.join("\n")).then(function() { alert("Resumo copiado!"); });
+        }, style: Object.assign({}, btnO, { fontSize: 12 }) }, "\uD83D\uDCCB Exportar resumo")
+      ),
+      // 🔎 Dívida a rever — cockpit de limpeza da dívida
+      /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, border: "1.5px solid #FECACA", background: "#FFF8F8" }) },
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 4 } },
+          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 15, color: "#1A3A5C" } }, "🔍 D\xEDvida a rever"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#DC2626" } }, fmt(dividaTotalAcumulada))
+        ),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 12 } }, dividaPorCliente.length, " cliente", dividaPorCliente.length !== 1 ? "s" : "", " com d\xEDvida vencida (meses fechados) — do maior para o menor. O mês corrente est\xE1 na Previs\xE3o, \xE0 parte. Carrega para abrir a conta corrente e corrigir."),
+        dividaPorCliente.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: 16, color: "#94A3B8", fontSize: 13 } }, "Sem d\xEDvida a rever. ✓") :
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6, maxHeight: 420, overflowY: "auto" } }, dividaPorCliente.map(function(d) {
+          var corDias = d.dias == null ? "#94A3B8" : d.dias >= 90 ? "#DC2626" : d.dias >= 60 ? "#F97316" : d.dias >= 30 ? "#F59E0B" : "#16A34A";
+          return /* @__PURE__ */ React.createElement("div", { key: d.id, onClick: function() { abrirContaCorrente(d.id); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: "#fff", border: "1px solid #FEE2E2", borderRadius: 10, padding: "10px 12px", cursor: "pointer" } },
+            /* @__PURE__ */ React.createElement("div", { style: { overflow: "hidden" } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: "#1A3A5C", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, d.nome),
+              d.dias != null && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: corDias, fontWeight: 700, marginTop: 2 } }, "h\xE1 ", d.dias, " dia", d.dias !== 1 ? "s" : "")
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, flexShrink: 0 } },
+              /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 800, fontSize: 14, color: "#DC2626" } }, fmt(d.valor)),
+              /* @__PURE__ */ React.createElement("span", { style: { color: "#CBD5E1", fontSize: 16 } }, "›")
+            )
+          );
+        }))
+      ),
+      // Os 4 números
+      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 20 } }, [
+        { l: "Pago", v: fatMesData.pago, c: "#16A34A", s: "recebido" },
+        { l: "Em d\xEDvida", v: dividaTotalAcumulada, c: "#DC2626", s: "vencido · meses fechados" },
+        { l: "Previs\xE3o do mês", v: previsaoMesTotal, c: "#7C3AED", s: "a decorrer (n\xE3o vencido)" },
+        { l: "Faturado", v: fatMesData.faturado, c: "#2E6DA4", s: "este mês" }
+      ].map(function(k) {
+        return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) },
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, fmt(k.v)),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 4 } }, k.s)
+        );
+      })),
+      // Motor de busca
+      /* @__PURE__ */ React.createElement("input", { style: Object.assign({}, inp, { marginBottom: 14 }), placeholder: "\uD83D\uDD0D Procurar cliente...", value: faturaSearch, onChange: function(e) { setFaturaSearch(e.target.value); } }),
+      // Cards de todos os clientes com faturação este mês
+      /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: 12 } },
+        clientes.filter(function(c) {
+          if (c.cliente_principal_id) return false;
+          var isMensal = c.tipo_faturacao === "mensal";
+          var temJobs = jobsDoGrupo(c, monthJobsAll).length > 0;
+          if (!temJobs && !isMensal) return false;
+          if (faturaSearch && c.name.toLowerCase().indexOf(faturaSearch.toLowerCase()) === -1) return false;
+          return true;
+        }).map(function(c) {
+          var isMensal = c.tipo_faturacao === "mensal";
+          var jobsFeitos = jobsDoGrupo(c, monthJobs);
+          var horasF = jobsFeitos.reduce(function(s, j) { return s + horasReais(j.t1, j.t2) * ((j.team || []).length || 1); }, 0);
+          var calcF = calcValorFaturacao(c, jobsFeitos, horasF);
+          var isAuto = c.iva_type === "autoliquida\xE7\xE3o";
+          var faturadoCliente = isMensal ? avencaComIva(c.id) : (isAuto ? calcF.valor : calcF.valor * 1.23);
+          // Estado de pagamento
+          var pendente = isClienteObra(c.id) ? obraPendenteTotalCliente(c.id) : (isMensal || isClienteVisita(c.id)) ? pendenteTotalCliente(c.id) : jobsFeitos.reduce(function(s, j) { return s + valorPendenteDoJob(j); }, 0);
+          var pago = isClienteObra(c.id) ? obrasDoCliente(c.id).reduce(function(s2, o) { return s2 + obraPagoComIva(o.id); }, 0) : (isMensal || isClienteVisita(c.id)) ? mesesDevidosCliente(c.id).reduce(function(s, m) { return s + pagoMesComIva(c.id, m); }, 0) : jobsFeitos.reduce(function(s, j) { return s + valorPagoDoJob(j); }, 0);
+          var estaPago = pendente < 0.01 && (pago > 0.01 || faturadoCliente < 0.01);
+          var tipoLabel = isMensal ? "Mensal" : c.tipo_faturacao === "orcamento" ? "Orçamento" : c.tipo_faturacao === "visita" ? "Visita" : "Hora";
+          return /* @__PURE__ */ React.createElement("div", { key: c.id, onClick: function() { abrirContaCorrente(c.id); }, style: { background: "#fff", border: "1.5px solid " + (estaPago ? "#BBF7D0" : "#FECACA"), borderLeft: "4px solid " + (estaPago ? "#16A34A" : "#DC2626"), borderRadius: 12, padding: 14, cursor: "pointer", transition: "transform 0.1s" } },
+            /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 } },
+              /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: "#1A3A5C", lineHeight: 1.2 } }, c.name),
+              /* @__PURE__ */ React.createElement("span", { style: { fontSize: 9, fontWeight: 700, color: "#7C3AED", background: "#F5F3FF", borderRadius: 6, padding: "2px 6px", whiteSpace: "nowrap", marginLeft: 6 } }, tipoLabel)
+            ),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: "#1A3A5C", marginBottom: 6 } }, fmt(faturadoCliente)),
+            estaPago ?
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#16A34A" } }, "\u2713 Pago") :
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#DC2626" } }, "Em falta: ", fmt(pendente))
+          );
+        })
+      )
+    ),
+
+    finTab === "geral" && /* @__PURE__ */ React.createElement("div", null,
+    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Receitas (realizado at\xE9 hoje)"), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 12, marginBottom: 10 } }, [
+    { l: "Faturado s/IVA", v: fmt(fatSemIva), c: "#2E6DA4" },
+    { l: "Faturado c/IVA", v: fmt(fatComIva), c: "#0F766E" },
+    { l: "Recebido", v: fmt(recebido), s: fatComIva > 0 ? Math.round(recebido / fatComIva * 100) + "%" : "0%", c: "#16A34A" },
+    { l: "Falta receber deste m\xEAs", v: fmt(divida), c: "#DC2626" },
+    { l: "Em atraso (meses anteriores)", v: fmt(dividaTotalAcumulada), c: "#991B1B" }
+  ].map(function(k) {
+    return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v), k.s && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 4 } }, k.s));
+  })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#7C3AED", background: "#F5F3FF", border: "1px solid #E9D5FF", borderRadius: 8, padding: "9px 12px", marginBottom: 20, fontWeight: 600 } }, "📅 Agendado por fazer este m\xEAs: ", fmt(previsaoReceitaSemIva), " — previs\xE3o, ainda n\xE3o realizado (n\xE3o entra na margem)"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Custos"), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 20 } }, [
+    { l: "Total de custos", v: fmt(contaMes.custos), c: "#EF4444", s: fatSemIva > 0 ? Math.round(contaMes.custos / fatSemIva * 100) + "% do faturado" : "" },
+    { l: "M\xE3o de obra", v: fmt(contaMes.mo), c: "#7C3AED", s: "equipa " + fmt(contaMes.equipa) + " + ger\xEAncia " + fmt(contaMes.gerencia) },
+    { l: "Despesas", v: fmt(contaMes.despesas), c: "#F97316", s: custosCat["Combust\xEDvel"] ? "combust\xEDvel " + fmt(custosCat["Combust\xEDvel"]) : "" },
+    { l: "Material gasto", v: fmt(contaMes.material), c: "#0F766E", s: "sa\xEDdas do stock" }
+  ].map(function(k) {
+    return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v), k.s && React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 4 } }, k.s));
+  })), /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20, background: margemBruta >= 0 ? "#F0FDF4" : "#FEF2F2", border: "2px solid " + (margemBruta >= 0 ? "#16A34A" : "#EF4444") }) }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 4 } }, "Margem do m\xEAs"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, fmt(margemBruta)), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 2 } }, "Faturado sem IVA (", fmt(fatSemIva), ") \u2212 Total de custos (", fmt(contaMes.custos), ")", isMesActual ? ", at\xE9 hoje" : "")), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 48, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, margemPct, "%"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, "margem")))), (function() {
+    if (!dadosAnuais || dadosAnuais.ano !== boloAno || !dadosAnuais.margem) return null;
+    var anoCorr = now.getFullYear();
+    var mg = dadosAnuais.margem;
+    var mo = mg.filter(function(x) { return x.operou; });
+    var bv = mo.length ? mo[mo.length - 1].acumulado : 0;
+    var bf = mo.reduce(function(s, x) { return s + x.fatSemIva; }, 0);
+    var bp = bf > 0 ? Math.round(bv / bf * 1000) / 10 : 0;
+    var pos = bv >= 0;
+    var setaSt = { border: "1.5px solid #E2EBF4", background: "#fff", color: "#64748B", borderRadius: 7, padding: "2px 9px", fontSize: 13, fontWeight: 800, cursor: "pointer" };
+    var podeAnt = boloAno > 2026;
+    var podeSeg = boloAno < anoCorr;
+    return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: "14px 18px", background: pos ? "#F0FDF4" : "#FEF2F2", border: "1.5px solid " + (pos ? "#BBF7D0" : "#FECACA"), display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }) },
+      /* @__PURE__ */ React.createElement("div", null,
+        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+          /* @__PURE__ */ React.createElement("button", { onClick: function() { if (podeAnt) setBoloAno(boloAno - 1); }, disabled: !podeAnt, style: Object.assign({}, setaSt, { opacity: podeAnt ? 1 : .35, cursor: podeAnt ? "pointer" : "default" }) }, "←"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", fontWeight: 800, textTransform: "uppercase", letterSpacing: .5 } }, "🎯 Margem acumulada — opera\xE7\xE3o ", boloAno),
+          /* @__PURE__ */ React.createElement("button", { onClick: function() { if (podeSeg) setBoloAno(boloAno + 1); }, disabled: !podeSeg, style: Object.assign({}, setaSt, { opacity: podeSeg ? 1 : .35, cursor: podeSeg ? "pointer" : "default" }) }, "→")
+        ),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8", marginTop: 4 } }, mo.length ? (mo.length + " " + (mo.length === 1 ? "m\xEAs" : "meses") + " · detalhe no separador Anual") : "sem opera\xE7\xE3o em " + boloAno)
+      ),
+      mo.length ? /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 10 } },
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 26, fontWeight: 900, color: pos ? "#16A34A" : "#EF4444" } }, (pos ? "+" : "") + fmt(bv)),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: pos ? "#16A34A" : "#EF4444", background: pos ? "#DCFCE7" : "#FEE2E2", borderRadius: 8, padding: "3px 9px" } }, (pos ? "+" : "") + bp + "%")
+      ) : null
+    );
+  })()), contaCorrenteAberta && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 600, padding: 20 }, onClick: function() { setContaCorrenteAberta(false); } },
             /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 24, maxWidth: 620, width: "100%", maxHeight: "85vh", overflowY: "auto" }, onClick: function(e) { e.stopPropagation(); } },
               /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 } },
                 /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C" } }, "\uD83D\uDCCB Conta Corrente \u2014 ", contaCorrenteNome, contaCorrenteModo === "leitura" && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, fontWeight: 700, color: "#2E6DA4", background: "#EFF6FF", borderRadius: 6, padding: "2px 8px", marginLeft: 8 } }, "modo leitura")),
@@ -13907,11 +14161,10 @@ function GestoresAdmin() {
     }, style: Object.assign({}, btnR, { fontSize: 12, padding: "6px 10px" }) }, "\u{1F5D1}")));
   }));
 }
-function RelatorioMensal(props) {
+function RelatorioMensal() {
   const now = /* @__PURE__ */ new Date();
-  const [mes, setMes] = useState(props && props.mes != null ? props.mes : now.getMonth());
-  const [ano, setAno] = useState(props && props.ano ? props.ano : now.getFullYear());
-  useEffect(function() { gerar(); }, []);
+  const [mes, setMes] = useState(now.getMonth());
+  const [ano, setAno] = useState(now.getFullYear());
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null);
   const MESES = ["Janeiro", "Fevereiro", "Mar\xE7o", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -15755,7 +16008,7 @@ function Manager(props) {
     if (notasCk.length > 0) lembretes.push({ cor: "#2E6DA4", icon: "\uD83D\uDCDD", txt: notasCk.length + (notasCk.length === 1 ? " nota da equipa na checklist" : " notas da equipa na checklist") + " \u2014 decidir", go: function() { setShowNotasCk(true); } });
     // Fatura-se ate dia 25: a 24 a app avisa, e so deixa de avisar quando se carrega em "Ja faturei".
     var hojeF = new Date(), chaveFat = "faturacao-" + hojeF.getFullYear() + "-" + (hojeF.getMonth() + 1);
-    if (hojeF.getDate() >= 24 && alertasDispensados.indexOf(chaveFat) === -1) lembretes.unshift({ cor: "#2E6DA4", icon: "\uD83D\uDCC4", txt: "Faturar os clientes de " + hojeF.toLocaleDateString("pt-PT", { month: "long" }), go: function() { window.__finTab = "clientes"; setView("finance"); }, feito: function() { dispensarAlerta(chaveFat); } });
+    if (hojeF.getDate() >= 24 && alertasDispensados.indexOf(chaveFat) === -1) lembretes.unshift({ cor: "#2E6DA4", icon: "\uD83D\uDCC4", txt: "Faturar os clientes de " + hojeF.toLocaleDateString("pt-PT", { month: "long" }), go: function() { window.__finTab = "faturacao"; setView("finance"); }, feito: function() { dispensarAlerta(chaveFat); } });
     if (lembretes.length === 0) return null;
     return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, borderLeft: "3px solid #F59E0B" }) },
       /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 10 } }, "\uD83D\uDD14 A precisar de ti"),
