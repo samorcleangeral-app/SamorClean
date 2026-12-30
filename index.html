@@ -6429,13 +6429,7 @@ async function phDossieMes(cliente, mes, emps) {
   // ── produtos ──
   var prods = {};
   itens.forEach(function(i) { var p = String(i.produto || "").trim(); if (p) prods[p] = true; });
-  var temCloro = Object.keys(prods).some(function(p) { var n = phNatureza(p); return n && n.nat === "Clorado"; });
-  var semFicha = Object.keys(prods).filter(function(p) { return !phNatureza(p); });
-  var prodRows = Object.keys(prods).sort().map(function(p) {
-    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de segurança" };
-    var cls = n.nat === "POR CLASSIFICAR" ? "pc" : (n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : "")));
-    return "<tr><td class='dia'>" + esc(p) + "</td><td><span class='nat " + cls + "'>" + esc(n.nat) + "</span></td><td>" + esc(n.comp) + "</td></tr>";
-  }).join("");
+  var produtos = phProdutosHtml(prods, esc, "Produtos usados neste espaço");
 
   var hoje = new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" });
   var mesLbl = new Date(ano, m0 - 1, 1).toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
@@ -6467,7 +6461,7 @@ async function phDossieMes(cliente, mes, emps) {
     + (haZonaSo ? " Até " + new Date(haZonaSo + "T12:00:00").toLocaleDateString("pt-PT", { day: "numeric", month: "long" }) + " registava-se a zona, e não cada tarefa: " + (umaSo ? "nesses dias aparece só «zona feita»." : "nesses dias está o nome de quem registou a zona.") : "")
     + (haSemHora ? " Um registo feito depois de a visita fechar aparece como «sem hora»." : "");
 
-  var html = '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Registo de Higienização — ' + nome + " — " + esc(mesLbl) + "</title><style>" + css + "</style></head><body>"
+  var html = '<!DOCTYPE html><html lang="pt"><head><meta charset="utf-8"><title>Registo de Higienização — ' + nome + " — " + esc(mesLbl) + "</title><style>" + css + PH_PROD_CSS + "</style></head><body>" + produtos.aviso
     + '<div class="top"><div class="lg">Samor<span>Clean</span></div><div class="ti"><b>Registo de Higienização</b>' + esc(ref) + " · emitido a " + esc(hoje) + "</div></div>"
     + "<h1>" + nome + '</h1><div class="sub">' + esc(periodo) + (morada ? " · " + morada : "") + "</div>"
     + '<div class="k"><div><b>' + feitas.length + " de " + servicos.length + "</b>visitas realizadas</div><div><b>" + hm(minutos) + "</b>no local" + gente + "</div><div><b>" + hm(comDur ? Math.round(minutos / comDur) : 0)
@@ -6477,9 +6471,7 @@ async function phDossieMes(cliente, mes, emps) {
     + '<div class="av"><b>Como se lê este documento.</b> ' + esc(leitura) + "</div>"
     + '<div class="sig"><div><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência</div><div><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>'
     + (zonas.length ? '<h2 class="nb">Zona a zona<small>o que se faz, em que dias, a que horas e por quem</small></h2>' + folhas : "")
-    + (prodRows ? '<h2>Produtos usados neste espaço</h2><table class="pr"><tr><th style="width:150px">Produto</th><th style="width:120px">Natureza</th><th>Composição</th></tr>' + prodRows + "</table>" : "")
-    + (temCloro ? '<div class="av avq"><b>Regra de segurança química.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? " As fichas de dados de segurança de todos os produtos acima estão disponíveis a pedido." : "") + "</div>" : "")
-    + (semFicha.length ? '<div class="av avp"><b>Por classificar:</b> ' + esc(semFicha.sort().join(", ")) + ".</div>" : "")
+    + produtos.html
     + "<scr" + "ipt>window.onload=function(){window.print();}</scr" + "ipt></body></html>";
 
   var win = window.open("", "_blank");
@@ -7106,6 +7098,22 @@ function phNatureza(p) {
   if (!r || !r.nat || r.nat === "POR CLASSIFICAR") return null;
   return r;
 }
+// O que o cliente ve dos produtos: nome e natureza. A composicao e as fichas de dados
+// de seguranca so se entregam a pedido. O que falta na app aparece no ecra a quem
+// imprime e nunca sai no papel do cliente. (30/Dez/2026)
+var PH_PROD_CSS = ".pq{display:grid;grid-template-columns:repeat(3,1fr);column-gap:20px}.pq div{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid #EAF0F5;break-inside:avoid}.pq b{color:#143055;font-weight:700}.pq span{font-size:8.2px;font-weight:700;color:#475B70;background:#EEF2F7;border-radius:4px;padding:2px 6px;white-space:nowrap}.pn{margin-top:7px;color:#3C5068;line-height:1.5}.soecra{background:#FFF5E8;color:#7A4A06;border-radius:8px;padding:11px 14px;margin-bottom:12px;font-size:13px;line-height:1.5}@media print{.soecra{display:none}}";
+function phProdutosHtml(prods, esc, titulo) {
+  var nomes = Object.keys(prods).sort(function(a, b) { return a.localeCompare(b, "pt"); });
+  if (!nomes.length) return { aviso: "", html: "" };
+  var info = {}; nomes.forEach(function(p) { info[p] = phNatureza(p); });
+  var cloro = nomes.some(function(p) { return info[p] && info[p].nat === "Clorado"; });
+  var falta = nomes.filter(function(p) { return !info[p] || info[p].falta; });
+  return {
+    aviso: falta.length ? '<div class="soecra"><b>Só para ti, não sai no papel:</b> falta a natureza ou a ficha de dados de segurança de ' + esc(falta.join(", ")) + ". Enquanto faltar, o documento não diz que as fichas estão disponíveis a pedido.</div>" : "",
+    html: "<h2>" + titulo + '</h2><div class="pq">' + nomes.map(function(p) { return "<div><b>" + esc(p) + "</b>" + (info[p] ? "<span>" + esc(info[p].nat) + "</span>" : "") + "</div>"; }).join("") + "</div>"
+      + (cloro || !falta.length ? '<p class="pn">' + (cloro ? "Onde entra um produto clorado não entra nenhum ácido nem amoniacal na mesma visita. " : "") + (!falta.length ? "A composição e as fichas de dados de segurança são entregues a pedido." : "") + "</p>" : "")
+  };
+}
 var PH_ORDEM_FREQ = ["visita", "3x_semana", "2x_semana", "semanal", "quinzenal", "mensal", "trimestral", "semestral", "anual"];
 
 function phImprimirPlano(cliente, zonas, itens) {
@@ -7124,8 +7132,7 @@ function phImprimirPlano(cliente, zonas, itens) {
     if (!prods[p]) prods[p] = {};
     prods[p][i.zona] = true;
   });
-  var temCloro = Object.keys(prods).some(function(p) { var n = phNatureza(p); return n && n.nat === "Clorado"; });
-  var semFicha = Object.keys(prods).filter(function(p) { return !phNatureza(p); });
+  var produtos = phProdutosHtml(prods, esc, "PRODUTOS UTILIZADOS NESTE ESPAÇO");
 
   var zonasHtml = zonas.map(function(z) {
     var its = (porZona[z.zona] || []).slice().sort(function(a, b) {
@@ -7151,14 +7158,6 @@ function phImprimirPlano(cliente, zonas, itens) {
       + " · " + esc(PH_DIAS_LBL[z.dias] || z.dias || "—") + "</div></div>"
       + (z.instrucao ? '<div class="inst">' + esc(z.instrucao) + "</div>" : "")
       + '<table class="tz">' + linhas + "</table></div>";
-  }).join("");
-
-  var prodRows = Object.keys(prods).sort().map(function(p) {
-    var n = phNatureza(p) || { nat: "POR CLASSIFICAR", comp: "sem ficha de dados de seguran\xE7a" };
-    var cls = n.nat === "POR CLASSIFICAR" ? "pc" : (n.nat === "Clorado" ? "cl" : (n.nat.indexOf("cido") >= 0 ? "ac" : (n.nat.indexOf("lcalino") >= 0 ? "al" : "")));
-    var onde = Object.keys(prods[p]).sort().join(", ");
-    return '<tr><td class="dia">' + esc(p) + '</td><td><span class="nat ' + cls + '">' + esc(n.nat)
-      + '</span></td><td class="zs">' + esc(n.comp) + '</td><td class="zs">' + esc(onde) + "</td></tr>";
   }).join("");
 
   var hoje = new Date().toLocaleDateString("pt-PT", { day: "numeric", month: "long", year: "numeric" });
@@ -7208,7 +7207,7 @@ function phImprimirPlano(cliente, zonas, itens) {
     + ".sl{border-top:1px solid #9FADBC;padding-top:6px;font-size:9px;color:#5D7086;line-height:1.6}"
     + ".ft{margin-top:14px;border-top:1px solid #E4EBF2;padding-top:6px;display:flex;justify-content:space-between;font-size:7.4px;color:#A3AEBC}"
     + "@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}"
-    + "</style></head><body>"
+    + PH_PROD_CSS + "</style></head><body>" + produtos.aviso
     + '<div class="top"><div class="lg">Samor<span>Clean</span><em>BY FRAGANCELINES, LDA · NIF 516814281</em></div>'
     + '<div class="ti"><b>Plano de Higienização</b><i>' + ref + " · emitido a " + esc(hoje) + "</i></div></div>"
     + "<h1>" + nome + "</h1>"
@@ -7218,11 +7217,9 @@ function phImprimirPlano(cliente, zonas, itens) {
     + '<div class="k"><div class="n">' + itens.length + '</div><div class="l">acções definidas</div></div>'
     + '<div class="k"><div class="n">' + totalMin + ' min</div><div class="l">previstos por visita completa</div></div>'
     + "</div>"
-    + (temCloro ? '<div class="av"><b>Regra de segurança química, em todas as zonas e em todas as visitas.</b> Onde entra cloro não entra nada ácido nem nada amoniacal na mesma visita.' + (semFicha.length === 0 ? ' As fichas de dados de segurança de todos os produtos abaixo estão disponíveis a pedido.' : '') + '</div>' : "")
-    + (semFicha.length ? '<div class="av avp"><b>Por classificar neste plano:</b> ' + esc(semFicha.sort().join(", ")) + '. Este plano não pode prometer ficha de dados de segurança enquanto estes produtos não estiverem classificados.</div>' : "")
     + "<h2>O QUE SE FAZ, ZONA A ZONA</h2>" + zonasHtml
     + '<div class="fim">'
-    + (prodRows ? '<h2>PRODUTOS UTILIZADOS NESTE ESPAÇO</h2><table class="tp"><tr><th style="width:17%">PRODUTO</th><th style="width:19%">NATUREZA</th><th style="width:30%">COMPOSIÇÃO</th><th>ONDE ENTRA</th></tr>' + prodRows + "</table>" : "")
+    + produtos.html
     + '<div class="sig"><div class="sl"><b>Pela SamorClean</b><br>Alexandre Duarte · Gerência</div>'
     + '<div class="sl"><b>Tomei conhecimento</b><br>Nome, cargo e data</div></div>'
     + '<div class="ft"><span>SamorClean by Fragancelines, Lda · NIF 516814281</span><span>Plano de Higienização · ' + nome + " · " + esc(hoje) + "</span></div></div>"
