@@ -606,10 +606,29 @@ if (typeof setInterval === "function") {
 }
 const DAY_LABELS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sab", "Dom"];
 const DAYS = ["Segunda-feira", "Ter\xE7a-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira"];
-const FERIADOS_NACIONAIS = ["2026-01-01", "2026-04-03", "2026-04-05", "2026-04-25", "2026-05-01", "2026-06-04", "2026-06-10", "2026-08-15", "2026-10-05", "2026-11-01", "2026-12-01", "2026-12-08", "2026-12-25", "2027-01-01", "2027-03-26", "2027-03-28", "2027-04-25", "2027-05-01", "2027-05-27", "2027-06-10", "2027-08-15", "2027-10-05", "2027-11-01", "2027-12-01", "2027-12-08", "2027-12-25"];
-function isFeriado(dateStr) {
-  return FERIADOS_NACIONAIS.indexOf(dateStr) !== -1;
+// Feriados nacionais de qualquer ano. Os moveis contam-se a partir da Pascoa.
+var __feriadosAno = {};
+function feriadosDoAno(ano) {
+  if (__feriadosAno[ano]) return __feriadosAno[ano];
+  var a = ano % 19, b = Math.floor(ano / 100), c = ano % 100, d = Math.floor(b / 4), e = b % 4, g = Math.floor((8 * b + 13) / 25), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 19 * l) / 433);
+  var mes = Math.floor((h + l - 7 * m + 90) / 25), dia = (h + l - 7 * m + 33 * mes + 19) % 32;
+  function mais(n) { return localDateStr(new Date(ano, mes - 1, dia + n, 12)); }
+  __feriadosAno[ano] = ["01-01", "04-25", "05-01", "06-10", "08-15", "10-05", "11-01", "12-01", "12-08", "12-25"].map(function(x) { return ano + "-" + x; }).concat([mais(-2), mais(0), mais(60)]).sort();
+  return __feriadosAno[ano];
 }
+function isFeriado(dateStr) {
+  return !!dateStr && feriadosDoAno(parseInt(String(dateStr).slice(0, 4), 10)).indexOf(String(dateStr).slice(0, 10)) !== -1;
+}
+// Dias em que a empresa decidiu nao trabalhar (pontes, dias dados, feriado municipal). Contam na
+// capacidade da equipa; os ordenados nao mudam por causa deles.
+var __diasFechados = {};
+async function lerDiasFechados() {
+  var r = await db.list("dias_sem_trabalho", "?select=id,dia,motivo&ativo=is.true"), m = {};
+  (r || []).forEach(function(x) { m[x.dia] = { id: x.id, motivo: x.motivo || "" }; });
+  __diasFechados = m;
+  return m;
+}
+function naoSeTrabalha(d) { return isFeriado(d) || !!__diasFechados[d]; }
 const TIME_SLOTS = (function() {
   const slots = [];
   for (let h = 0; h < 24; h++) {
@@ -668,7 +687,7 @@ const divid = { borderTop: "1px solid #E2EBF4", margin: "16px 0" };
 function feriadosUteisNoMes(refDate) {
   // Feriados que caem em dia útil (nesses não se trabalha, logo não há subsídio)
   var ano = refDate.getFullYear(), mes = refDate.getMonth();
-  return FERIADOS_NACIONAIS.filter(function(f) {
+  return feriadosDoAno(ano).filter(function(f) {
     var d = new Date(f + "T12:00:00");
     if (d.getFullYear() !== ano || d.getMonth() !== mes) return false;
     var dow = d.getDay();
@@ -693,7 +712,7 @@ function diasComSubsidioAlim(emp, absData, refDate) {
     while (d <= fim) {
       var dow = d.getDay();
       var ds = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-      if (dow !== 0 && dow !== 6 && FERIADOS_NACIONAIS.indexOf(ds) === -1) ausencias += (a.parcial ? 0.5 : 1);
+      if (dow !== 0 && dow !== 6 && !isFeriado(ds)) ausencias += (a.parcial ? 0.5 : 1);
       d.setDate(d.getDate() + 1);
     }
   });
@@ -1295,7 +1314,8 @@ async function finCarregar(de, ate) {
     db.list("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + ini),
     db.list("esquecimentos_anulados", "?select=*"),
     db.list("clientes", "?select=id,tolerancia_minutos"),
-    db.list("historico_financeiro", "?select=ano,mes,despesas,faturado&order=ano.asc,mes.asc")
+    db.list("historico_financeiro", "?select=ano,mes,despesas,faturado&order=ano.asc,mes.asc"),
+    lerDiasFechados()
   ]);
   var x = { clientes: r[0] || [], servicos: r[1] || [], despesas: r[2] || [], stock: r[3] || [], pagamentos: r[4] || [], obras: r[5] || [], emps: r[6] || [], rh: r[7] || [], abs: r[8] || [], ordGer: r[9] || [], avs: r[12] || [], avsMensais: r[13] || [], picagens: r[14] || [], premios: {}, ajustes: {}, anulServ: {}, anulArm: {}, tol: {}, hist: {}, svcDatas: {} };
   function porMes(lista, campo, alvo) { (lista || []).forEach(function(p) { var k = p.ano + "-" + String(p.mes).padStart(2, "0"); (alvo[k] = alvo[k] || {})[p.funcionario_id] = parseFloat(p[campo]) || 0; }); }
@@ -2390,7 +2410,7 @@ function Finance() {
     var d = new Date(now.getFullYear(), now.getMonth(), 1);
     while (d.getMonth() === now.getMonth()) {
       var dow = d.getDay();
-      if (dow !== 0 && dow !== 6 && !isFeriado(localDateStr(d))) count++;
+      if (dow !== 0 && dow !== 6 && !naoSeTrabalha(localDateStr(d))) count++;
       d.setDate(d.getDate() + 1);
     }
     return count;
@@ -2400,7 +2420,7 @@ function Finance() {
     var d = new Date(now.getFullYear(), now.getMonth(), 1);
     while (d.getMonth() === now.getMonth() && d <= now) {
       var dow = d.getDay();
-      if (dow !== 0 && dow !== 6 && !isFeriado(localDateStr(d))) count++;
+      if (dow !== 0 && dow !== 6 && !naoSeTrabalha(localDateStr(d))) count++;
       d.setDate(d.getDate() + 1);
     }
     return count;
@@ -2503,7 +2523,7 @@ function Finance() {
       var d2 = new Date((a.data_fim || a.data_inicio || "") + "T12:00:00");
       var dd = new Date(Math.max(d1, mStartCap)), de = new Date(Math.min(d2, now));
       if (a.parcial && a.hora_inicio && a.hora_fim) { if (dd <= de) horasAusAteHoje += horasReais(a.hora_inicio, a.hora_fim); }
-      else { var nd = 0; while (dd <= de) { if (dd.getDay() !== 0 && dd.getDay() !== 6 && !isFeriado(localDateStr(dd))) nd++; dd.setDate(dd.getDate() + 1); } horasAusAteHoje += nd * horasDiaEmp; }
+      else { var nd = 0; while (dd <= de) { if (dd.getDay() !== 0 && dd.getDay() !== 6 && !naoSeTrabalha(localDateStr(dd))) nd++; dd.setDate(dd.getDate() + 1); } horasAusAteHoje += nd * horasDiaEmp; }
     });
     var capacidadeHoras = Math.max(0, diasUteisPassados * horasDiaEmp - horasAusAteHoje);
     var diasUteisPassadosDisp = Math.max(0, diasUteisPassados - diasAusenciaEmp);
@@ -3823,6 +3843,22 @@ function Routes() {
   const [emps, setEmps] = useState([]);
   const [clients, setClients] = useState([]);
   const [ausencias, setAusencias] = useState([]);
+  const [diasFechados, setDiasFechados] = useState(__diasFechados);
+  const [diaAberto, setDiaAberto] = useState(null);
+  const [motivoDia, setMotivoDia] = useState("");
+  const [aGravarDia, setAGravarDia] = useState(false);
+  useEffect(function() { lerDiasFechados().then(setDiasFechados); }, []);
+  async function mudarDia(d) {
+    setAGravarDia(true);
+    var f = diasFechados[d], ok = f
+      ? await db.update("dias_sem_trabalho", f.id, { ativo: false, retirado_em: new Date().toISOString() })
+      : await db.insert("dias_sem_trabalho", { dia: d, motivo: motivoDia.trim() || null });
+    __dbClearCache();
+    setDiasFechados(await lerDiasFechados());
+    setAGravarDia(false);
+    if (!ok) { alert("N\xE3o ficou gravado. V\xEA a liga\xE7\xE3o e tenta outra vez."); return; }
+    setDiaAberto(null);
+  }
   const [horasDiaMap, setHorasDiaMap] = useState({});
   const fatiasMap = fatiasMensais(clients, jobs);
   useEffect(function() {
@@ -4479,7 +4515,7 @@ function Routes() {
       });
       var equipaAlvo = (j.team && j.team.length > 0) ? j.team : (voltaRef ? voltaRef.equipa || [] : []);
       if (!equipaAlvo || equipaAlvo.length === 0) return;
-      if (isFeriado(j.date)) {
+      if (naoSeTrabalha(j.date)) {
         conflitos.push({ jobId: j.id, cn: j.cn, date: j.date, t1: j.t1, t2: j.t2, tipo: "feriado", equipaAlvo: equipaAlvo, resolvido: false });
         return;
       }
@@ -4825,7 +4861,15 @@ function Routes() {
   const END_H = wJobs.reduce(function(m, j) { return j.t1 && j.t2 ? Math.max(m, Math.ceil(fimMin(j) / 60)) : m; }, 20);
   // Capacidade da semana de cada pessoa. Conta os dias uteis, sem feriados nem ausencias. Um dia
   // fora disso (sabado, domingo, feriado) so conta se a pessoa la estiver, e pelas horas que tem.
-  function diaUtil(d) { var w = new Date(d + "T12:00:00").getDay(); return w !== 0 && w !== 6 && !isFeriado(d); }
+  function diaUtil(d) { var w = new Date(d + "T12:00:00").getDay(); return w !== 0 && w !== 6 && !isFeriado(d) && !diasFechados[d]; }
+  // Eixo das horas: comeca no primeiro servico e acaba no ultimo; duas ou mais horas seguidas sem nada em toda a semana encolhem.
+  var HP = 64, usadas = {}, primH = 24;
+  wJobs.forEach(function(j) { if (!j.t1) return; var a = Math.floor(timeToMin(j.t1) / 60), b = Math.ceil(fimMin(j) / 60); primH = Math.min(primH, a); for (var h = a; h < b; h++) usadas[h] = true; });
+  if (primH === 24) primH = 8;
+  var ultH = Object.keys(usadas).length ? Math.max.apply(null, Object.keys(usadas).map(Number)) + 1 : 18, eixo = [], yy = 0;
+  for (var hh = primH; hh < ultH; hh++) { var vazio = !usadas[hh] && (!usadas[hh + 1] && hh + 1 < ultH || !usadas[hh - 1] && hh > primH); eixo.push({ h: hh, y: yy, a: vazio ? 13 : HP, vazio: vazio }); yy += vazio ? 13 : HP; }
+  function yDe(min) { var k = Math.min(eixo.length - 1, Math.max(0, Math.floor(min / 60) - primH)); return eixo[k].y + (min / 60 - eixo[k].h) * eixo[k].a; }
+  var riscas = "repeating-linear-gradient(135deg,#F1F5F9 0 8px,#fff 8px 16px)";
   function capSemana(e) {
     var hDia = horasDiaMap[e.id] || 8, r = { horas: 0, cap: 0, fora: 0 };
     dates.forEach(function(d) {
@@ -5554,29 +5598,24 @@ function Routes() {
     }, style: { display: "flex", alignItems: "center", gap: 5, background: "#F8FAFC", border: "1.5px solid #E2EBF4", borderRadius: 8, padding: "5px 10px", cursor: "pointer", fontSize: 11, fontWeight: 600, color: "#1A3A5C" } }, /* @__PURE__ */ React.createElement("div", { style: { width: 16, height: 16, borderRadius: "50%", background: empColor(e.id), flexShrink: 0 } }), e.name.split(" ")[0]);
   }))), empsWithJobs.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 8 } }, empsWithJobs.map(function(e) {
     return /* @__PURE__ */ React.createElement("div", { key: e.id, style: { display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "#64748B" } }, /* @__PURE__ */ React.createElement("div", { style: { width: 8, height: 8, borderRadius: "50%", background: empColor(e.id) } }), e.name.split(" ")[0]);
-  })), calView === "week" && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 0, overflow: "hidden" }) }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "48px repeat(7,1fr)", borderBottom: "2px solid #E2EBF4", position: "sticky", top: 0, background: "#fff", zIndex: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#F8FAFC", height: 52, borderRight: "1px solid #E2EBF4" } }), dates.map(function(d, i) {
+  })), calView === "week" && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 0, overflow: "clip" }) }, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "48px repeat(7,1fr)", borderBottom: "2px solid #E2EBF4", position: "sticky", top: 0, background: "#fff", zIndex: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#F8FAFC", height: 68, borderRight: "1px solid #E2EBF4" } }), dates.map(function(d, i) {
     const isToday = d === todayStr;
     const dt = /* @__PURE__ */ new Date(d + "T12:00:00");
     const dayCount = wJobs.filter(function(j) {
       return j.date === d;
     }).length;
-    return /* @__PURE__ */ React.createElement("div", { key: d, style: { background: isToday ? "#EFF6FF" : "#F8FAFC", borderLeft: "1px solid #E2EBF4", padding: "6px 0", textAlign: "center", height: 52 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: isToday ? "#2E6DA4" : "#94A3B8", textTransform: "uppercase" } }, DIAS_SHORT[i]), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 17, fontWeight: 800, color: isToday ? "#fff" : "#1A3A5C", background: isToday ? "#2E6DA4" : "transparent", width: 26, height: 26, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" } }, dt.getDate()), dayCount > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#94A3B8" } }, dayCount)));
-  })), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "48px repeat(7,1fr)", overflowY: "auto", maxHeight: "calc(100vh - 300px)" } }, /* @__PURE__ */ React.createElement("div", { style: { position: "relative", height: totalPx, background: "#F8FAFC", borderRight: "1px solid #E2EBF4" } }, Array.from({ length: END_H - START_H }, function(_, i) {
-    return /* @__PURE__ */ React.createElement("div", { key: i, style: { position: "absolute", top: i * HOUR_PX - 8, right: 6, fontSize: 9, color: "#94A3B8", fontWeight: 600, whiteSpace: "nowrap" } }, String((START_H + i) % 24).padStart(2, "0"), "h");
+    return React.createElement("div", { key: d, role: "button", tabIndex: 0, title: "Tocar para dizer se a empresa trabalha neste dia", onClick: function() { setMotivoDia(""); setDiaAberto(d); }, onKeyDown: function(e) { if (e.key === "Enter") { setMotivoDia(""); setDiaAberto(d); } }, style: { cursor: "pointer", background: isToday ? "#EFF6FF" : "#F8FAFC", borderLeft: "1px solid #E2EBF4", padding: "6px 0", textAlign: "center", height: 68 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: isToday ? "#2E6DA4" : "#94A3B8", textTransform: "uppercase" } }, DIAS_SHORT[i]), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 17, fontWeight: 800, color: isToday ? "#fff" : "#1A3A5C", background: isToday ? "#2E6DA4" : "transparent", width: 26, height: 26, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" } }, dt.getDate()), dayCount > 0 && React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, dayCount)), (isFeriado(d) || diasFechados[d]) && React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#B45309", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", padding: "0 6px" } }, isFeriado(d) ? "feriado" : diasFechados[d].motivo || "não trabalhamos"));
+  })), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "48px repeat(7,1fr)" } }, /* @__PURE__ */ React.createElement("div", { style: { position: "relative", height: yy + 6, background: "#F8FAFC", borderRight: "1px solid #E2EBF4" } }, eixo.map(function(o) { return o.vazio ? null : React.createElement("div", { key: o.h, style: { position: "absolute", top: o.y + 2, right: 7, fontSize: 12, color: "#64748B", fontWeight: 600 } }, String(o.h % 24).padStart(2, "0"), "h");
   })), dates.map(function(d) {
     const dayJobs = wJobs.filter(function(j) {
       return j.date === d;
     });
     const layout = layoutDay(dayJobs);
     const isToday = d === todayStr;
-    return /* @__PURE__ */ React.createElement("div", { key: d, style: { position: "relative", height: totalPx, borderLeft: "1px solid #E2EBF4", background: isToday ? "rgba(66,133,244,0.02)" : "#fff" } }, Array.from({ length: END_H - START_H }, function(_, i) {
-      return /* @__PURE__ */ React.createElement("div", { key: i, style: { position: "absolute", top: i * HOUR_PX, left: 0, right: 0, borderTop: "1px solid " + (i === 0 ? "#E2EBF4" : "#F1F5F9") } });
-    }), Array.from({ length: END_H - START_H }, function(_, i) {
-      return /* @__PURE__ */ React.createElement("div", { key: "h" + i, style: { position: "absolute", top: i * HOUR_PX + HOUR_PX / 2, left: 4, right: 4, borderTop: "1px dashed #F8FAFC" } });
-    }), dayJobs.map(function(job) {
+    return /* @__PURE__ */ React.createElement("div", { key: d, style: { position: "relative", height: yy + 6, borderLeft: "1px solid #E2EBF4", background: isFeriado(d) || diasFechados[d] ? riscas : isToday ? "rgba(66,133,244,0.03)" : "#fff" } }, eixo.map(function(o) { return React.createElement("div", { key: o.h, style: { position: "absolute", top: o.y, left: 0, right: 0, height: o.a, borderTop: o.vazio ? "none" : "1px solid #EDF2F7", background: o.vazio ? "#F1F5F9" : "transparent" } }); }), dayJobs.map(function(job) {
       const lay = layout[job.id] || { col: 0, total: 1 };
-      const top = (timeToMin(job.t1) / 60 - START_H) * HOUR_PX;
-      const height = Math.max(24, horasReais(job.t1, job.t2) * HOUR_PX - 3);
+      const top = yDe(timeToMin(job.t1)) + 1;
+      const height = Math.max(25, yDe(fimMin(job) - 0.01) - yDe(timeToMin(job.t1)) - 3);
       const color = jobColor(job, dayJobs);
       const isCompleted = job.status === "completed";
       const isPaid = job.paid;
@@ -5616,12 +5655,9 @@ function Routes() {
             e.currentTarget.style.zIndex = 20;
           }
         },
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 800, color: isCompleted ? "#15803D" : "#fff", lineHeight: 1.2, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" } }, job.cn),
-        height > 36 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: isCompleted ? "#15803D" : "rgba(255,255,255,0.9)" } }, job.t1, "\u2013", job.t2),
-        height > 52 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 2, marginTop: 2, flexWrap: "wrap" } }, (job.team || []).filter(function(eid) { var e = emps.find(function(x) { return x.id === eid; }); return e && e.ativo !== false; }).slice(0, 4).map(function(eid) {
-          return /* @__PURE__ */ React.createElement("div", { key: eid, style: { width: 10, height: 10, borderRadius: "50%", background: "rgba(255,255,255,0.5)", border: "1px solid rgba(255,255,255,0.8)" } });
-        })),
-        isCompleted && height > 24 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 8, color: "#15803D", fontWeight: 700, marginTop: 1 } }, "\u2713"),
+        React.createElement("div", { style: { fontSize: height < 34 ? 10 : 11, marginTop: height < 34 ? -2 : 0, fontWeight: 800, color: isCompleted ? "#14532D" : "#fff", lineHeight: height < 34 ? 1.08 : 1.16, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: height > 90 ? 3 : 2, WebkitBoxOrient: "vertical" } }, job.cn.replace(/^Condom.nio /i, "Cond. ")),
+        height > 72 && React.createElement("div", { style: { fontSize: 11, color: isCompleted ? "#166534" : "#fff" } }, job.t1, "–", job.t2),
+        height > 40 && React.createElement("div", { style: { fontSize: 11, color: isCompleted ? "#166534" : "#fff", lineHeight: 1.25, whiteSpace: height > 90 ? "normal" : "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, (job.team || []).length ? (job.team || []).map(function(eid) { var e = emps.find(function(x) { return x.id === eid; }); return e ? e.name.split(" ")[0] : null; }).filter(Boolean).join(", ") : "sem ninguém"),
         isPaid && !isCompleted && height > 24 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 8, color: "#F59E0B", fontWeight: 700, marginTop: 1 } }, "\u20AC")
       );
     }));
@@ -5662,6 +5698,7 @@ function Routes() {
           }
         },
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: isToday ? 800 : 600, color: isToday ? "#fff" : "#1A3A5C", background: isToday ? "#2E6DA4" : "transparent", width: 22, height: 22, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 3 } }, dt.getDate()),
+        (isFeriado(dateStr) || diasFechados[dateStr]) && React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#B45309", marginBottom: 2 } }, isFeriado(dateStr) ? "feriado" : diasFechados[dateStr].motivo || "não trabalhamos"),
         dayJobs.slice(0, 3).map(function(job) {
           return /* @__PURE__ */ React.createElement("div", { key: job.id, title: job.cn + (job.obra_ref ? " \u00B7 " + job.obra_ref : "") + (job.t1 ? " \u00B7 " + job.t1 + "\u2013" + job.t2 : "") + (job.addr ? " \u00B7 " + job.addr : ""), onClick: function(e) {
             e.stopPropagation();
@@ -5685,77 +5722,32 @@ function Routes() {
   ].map(function(k) {
     return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 12 }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 3 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 800, color: k.c } }, k.v));
   })), calView === "week" && (function() {
-    var horasSemanaisNecessarias = wJobs.reduce(function(s, j) {
-      var voltaRef = voltasFixas.find(function(v) {
-        return v.ativo !== false && v.client_id === j.client_id && v.hora_inicio === j.t1 && v.hora_fim === j.t2 && (v.frequencia === "mensal_dia_fixo" || v.dia_semana === weekdayIdx(j.date));
-      });
-      var teamSize = voltaRef ? (voltaRef.equipa || []).length || 1 : (j.team || []).length || 1;
-      return s + horasReais(j.t1, j.t2) * teamSize;
-    }, 0);
-    var diasTrab = dates.filter(diaUtil).length, horasCheias = Math.max(1, diasTrab) * 8;
-    var pessoasNecessarias = (horasSemanaisNecessarias / horasCheias).toFixed(1);
-    return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginTop: 10, padding: 14, background: "#F5F3FF", border: "1.5px solid #7C3AED" }) },
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#5B21B6", textTransform: "uppercase", marginBottom: 8 } }, "\uD83D\uDC65 Necessidade de Equipa (com base nos servi\xE7os desta semana)"),
-      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 20 } },
-        /* @__PURE__ */ React.createElement("div", null,
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 24, fontWeight: 900, color: "#5B21B6" } }, horasSemanaisNecessarias.toFixed(1), "h"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, "horas-pessoa necess\xE1rias esta semana")
-        ),
-        /* @__PURE__ */ React.createElement("div", null,
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 24, fontWeight: 900, color: "#5B21B6" } }, pessoasNecessarias),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, "pessoas a tempo inteiro, numa semana de " + horasCheias + "h (" + diasTrab + " dias \xFAteis)"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B" } }, "(tens ", emps.filter(function(e) { return e.ativo !== false; }).length, " ativos na equipa hoje)")
-        )
-      )
-    );
-  })(), calView === "week" && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginTop: 10, padding: 14 }) },
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 } },
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase" } }, "\uD83D\uDCCA Horas alocadas vs capacidade da semana"),
-      /* @__PURE__ */ React.createElement("button", { onClick: function() { exportarProdutividadePDF(); }, style: Object.assign({}, btnO, { fontSize: 11, padding: "5px 10px" }) }, "\uD83D\uDCC4 Exportar PDF")
-    ),
-    emps.filter(function(e) { return e.ativo !== false; }).map(function(e) {
-      const cs = capSemana(e), horasSemana = cs.horas, capacidade = cs.cap, pct = cs.pct, diasFora = cs.fora;
-      const cor = capacidade === 0 ? "#94A3B8" : pct >= 90 ? "#16A34A" : pct >= 60 ? "#F59E0B" : "#EF4444";
-      return /* @__PURE__ */ React.createElement("div", { key: e.id, style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 8 } },
-        /* @__PURE__ */ React.createElement("div", { style: { width: 70, fontSize: 11, fontWeight: 700, color: "#334155", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, e.name.split(" ")[0]),
-        /* @__PURE__ */ React.createElement("div", { style: { flex: 1, height: 16, background: "#F1F5F9", borderRadius: 4, position: "relative", overflow: "hidden" } },
-          /* @__PURE__ */ React.createElement("div", { style: { width: Math.min(100, pct) + "%", height: "100%", background: cor, borderRadius: 4 } })
-        ),
-        /* @__PURE__ */ React.createElement("div", { style: { width: 130, fontSize: 11, fontWeight: 700, color: cor, textAlign: "right" } }, capacidade === 0 ? "ausente toda a semana" : horasSemana.toFixed(1) + "h / " + capacidade + "h \u2014 " + pct + "%", diasFora > 0 && capacidade > 0 ? /* @__PURE__ */ React.createElement("span", { style: { color: "#94A3B8", fontWeight: 600 } }, " (", diasFora, "d aus.)") : null)
-      );
-    })
-  ), calView === "week" && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginTop: 10, padding: 14 }) },
-    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 10 } }, "Horas alocadas"),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "2fr repeat(7,1fr) 1fr", gap: 4, marginBottom: 6 } },
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#94A3B8", fontWeight: 700 } }, ""),
-      dates.map(function(d) {
-        return /* @__PURE__ */ React.createElement("div", { key: d, style: { fontSize: 9, color: "#94A3B8", fontWeight: 700, textAlign: "center" } }, new Date(d + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "short" }), isFeriado(d) ? " \xB7 feriado" : "");
-      }),
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#2E6DA4", fontWeight: 700, textAlign: "center" } }, "Total")
-    ),
-    emps.filter(function(e) { return e.ativo !== false; }).map(function(e) {
-      const diasSemanaTabela = dates;
-      const diasAusenteTabela = diasSemanaTabela.filter(function(d) { return isEmpAusente(e.id, d); });
-      const ausente = diasAusenteTabela.length >= diasSemanaTabela.length;
-      const horasSemana = wJobs.filter(function(j) { return (j.team || []).indexOf(e.id) !== -1; }).reduce(function(s, j) { return s + horasReais(j.t1, j.t2); }, 0);
-      const cor = ausente ? "#EF4444" : horasSemana > 0 ? empColor(e.id) : "#94A3B8";
-      return /* @__PURE__ */ React.createElement("div", { key: e.id, style: { display: "grid", gridTemplateColumns: "2fr repeat(7,1fr) 1fr", gap: 4, marginBottom: 4, alignItems: "center" } },
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
-          /* @__PURE__ */ React.createElement("div", { style: { width: 22, height: 22, borderRadius: "50%", background: ausente ? "#EF4444" : empColor(e.id), display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 8, fontWeight: 800, flexShrink: 0 } }, e.av || e.name.slice(0, 2).toUpperCase()),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: cor } }, e.name.split(" ")[0])
-        ),
-        dates.map(function(d) {
-          const ausInfo = ausenciaDoDia(e.id, d);
-          const ausenteDia = ausInfo.diaInteiro;
-          const horasDia = wJobs.filter(function(j) { return j.date === d && (j.team || []).indexOf(e.id) !== -1; }).reduce(function(s, j) { return s + horasReais(j.t1, j.t2); }, 0);
-          return /* @__PURE__ */ React.createElement("div", { key: d, style: { textAlign: "center", fontSize: 10, fontWeight: 600, color: ausenteDia ? "#EF4444" : horasDia > 0 ? empColor(e.id) : "#CBD5E1", background: ausenteDia ? "#FEE2E2" : horasDia > 0 ? empColor(e.id) + "15" : "transparent", borderRadius: 4, padding: "2px 0" } },
-            ausenteDia ? "\u2014" : horasDia > 0 ? horasDia.toFixed(1) + "h" : ""
-          );
-        }),
-        /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", fontSize: 10, fontWeight: 800, color: cor, background: cor + "15", borderRadius: 4, padding: "2px 0" } }, ausente ? "aus." : horasSemana > 0 ? horasSemana.toFixed(1) + "h" : "0h")
-      );
-    })
-  ), selJob && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 16 }, onClick: function() {
+    var n1 = function(x) { return (Math.round(x * 10) / 10).toLocaleString("pt-PT") + "h"; };
+    var at = emps.filter(function(e) { return e.ativo !== false; }), cs = at.map(function(e) { return { e: e, c: capSemana(e) }; });
+    var cap = cs.reduce(function(t, x) { return t + x.c.cap; }, 0), alo = cs.reduce(function(t, x) { return t + x.c.horas; }, 0);
+    var sem = wJobs.filter(function(j) { return !(j.team || []).length && j.status !== "cancelado"; }), hs = sem.reduce(function(t, j) { return t + horasReais(j.t1, j.t2); }, 0);
+    var th = { padding: "8px 6px", fontSize: 12, fontWeight: 700, color: "#64748B", textAlign: "center" }, td = { padding: "8px 6px", fontSize: 13.5, textAlign: "center", color: "#1A3A5C" };
+    function cx(l, v, sub, cor) { return React.createElement("div", { style: { flex: "1 1 200px" } }, React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "#64748B" } }, l), React.createElement("div", { style: { fontSize: 24, fontWeight: 900, color: cor || "#1A3A5C" } }, v), React.createElement("div", { style: { fontSize: 12.5, color: "#64748B" } }, sub)); }
+    return React.createElement("div", { style: Object.assign({}, card, { marginTop: 10, padding: 18 }) },
+      React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 } }, React.createElement("div", { style: { fontSize: 16, fontWeight: 800, color: "#1A3A5C" } }, "A equipa esta semana"), React.createElement("button", { onClick: exportarProdutividadePDF, style: Object.assign({}, btnO, { fontSize: 12 }) }, "Exportar PDF")),
+      React.createElement("div", { style: { display: "flex", gap: 20, flexWrap: "wrap", marginBottom: 18 } }, cx("A equipa tem", n1(cap), dates.filter(diaUtil).length + " dias de trabalho, sem ausências"), cx("Já marcadas", n1(alo), (cap ? Math.round(alo / cap * 100) : 0) + "% do que há"), cx("Sem ninguém", n1(hs), sem.map(function(j) { return j.cn + ", " + new Date(j.date + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "long" }) + " às " + j.t1; }).join("; ") || "tudo entregue", hs > 0 ? "#B45309" : null)),
+      React.createElement("table", { style: { width: "100%", borderCollapse: "collapse" } }, React.createElement("thead", null, React.createElement("tr", { style: { borderBottom: "2px solid #E2EBF4" } }, React.createElement("th", { style: Object.assign({}, th, { textAlign: "left" }) }, "Pessoa"), dates.map(function(d, i) { return React.createElement("th", { key: d, style: th }, DIAS_SHORT[i] + " " + parseInt(d.slice(8))); }), React.createElement("th", { style: th }, "Marcadas"), React.createElement("th", { style: th }, "Tem"), React.createElement("th", { style: Object.assign({}, th, { textAlign: "left", width: "20%" }) }, "Ocupação"))),
+        React.createElement("tbody", null, cs.map(function(x) { var c = x.c; return React.createElement("tr", { key: x.e.id, style: { borderBottom: "1px solid #EEF2F6" } }, React.createElement("td", { style: Object.assign({}, td, { textAlign: "left", fontWeight: 700 }) }, x.e.name.split(" ")[0]),
+          dates.map(function(d) { var h = wJobs.reduce(function(t, j) { return j.date === d && j.status !== "cancelado" && (j.team || []).indexOf(x.e.id) !== -1 ? t + horasReais(j.t1, j.t2) : t; }, 0), a = ausenciaDoDia(x.e.id, d).diaInteiro, f = isFeriado(d) || diasFechados[d]; return React.createElement("td", { key: d, style: Object.assign({}, td, { background: a ? "#FEF3E2" : f ? riscas : "transparent", color: a ? "#B45309" : "#1A3A5C" }) }, h > 0 ? n1(h) : a ? "ausente" : ""); }),
+          React.createElement("td", { style: Object.assign({}, td, { fontWeight: 800 }) }, n1(c.horas)), React.createElement("td", { style: td }, c.cap > 0 ? n1(c.cap) : "—"),
+          React.createElement("td", { style: Object.assign({}, td, { textAlign: "left" }) }, c.cap > 0 ? React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10 } }, React.createElement("div", { style: { flex: 1, height: 12, background: "#EDF2F7", borderRadius: 6 } }, React.createElement("div", { style: { width: Math.min(100, c.pct) + "%", height: 12, borderRadius: 6, background: c.pct > 100 ? "#E07A1F" : "#2E6DA4" } })), React.createElement("b", { style: { width: 46, textAlign: "right" } }, c.pct + "%")) : React.createElement("span", { style: { color: "#64748B" } }, "não trabalha esta semana"))); }))));
+  })(), diaAberto && (function() {
+    var d = diaAberto, f = diasFechados[d], fer = isFeriado(d), n = wJobs.filter(function(j) { return j.date === d && j.status !== "cancelado"; }).length;
+    return React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 16 }, onClick: function() { setDiaAberto(null); } },
+      React.createElement("div", { role: "dialog", "aria-label": "Dia sem trabalho", style: { background: "#fff", borderRadius: 16, padding: 24, width: "100%", maxWidth: 420 }, onClick: function(e) { e.stopPropagation(); } },
+        React.createElement("div", { style: { fontSize: 18, fontWeight: 800, color: "#1A3A5C", marginBottom: 8 } }, new Date(d + "T12:00:00").toLocaleDateString("pt-PT", { weekday: "long", day: "numeric", month: "long", year: "numeric" })),
+        React.createElement("div", { style: { fontSize: 14, color: "#475569", lineHeight: 1.5, marginBottom: 14 } }, fer ? "É feriado nacional. A app já o tira das contas sozinha." : f ? "Marcado como dia em que a empresa não trabalha" + (f.motivo ? ": " + f.motivo + "." : ".") : "Se a empresa não trabalha neste dia, marca-o aqui. Deixa de contar na capacidade da equipa. Os ordenados não mudam."),
+        !fer && !f && React.createElement("label", { style: { display: "block", fontSize: 13, fontWeight: 700, color: "#64748B", marginBottom: 14 } }, "Motivo (opcional)", React.createElement("input", { id: "motivo-dia", style: Object.assign({}, inp, { marginTop: 5, fontSize: 16 }), maxLength: 40, placeholder: "Ponte, dia dado, feriado municipal", value: motivoDia, onChange: function(e) { setMotivoDia(e.target.value); } })),
+        !fer && !f && n > 0 && React.createElement("div", { style: { fontSize: 13.5, color: "#7A4A06", background: "#FFF5E8", borderRadius: 10, padding: "10px 12px", marginBottom: 14, lineHeight: 1.45 } }, n === 1 ? "Há 1 serviço marcado neste dia e fica como está. Se não for para fazer, muda-o de dia." : "Há " + n + " serviços marcados neste dia e ficam como estão. Se não forem para fazer, muda-os de dia."),
+        React.createElement("div", { style: { display: "flex", gap: 10 } },
+          !fer && React.createElement("button", { disabled: aGravarDia, onClick: function() { mudarDia(d); }, style: Object.assign({}, btn, { flex: 1 }) }, aGravarDia ? "A gravar..." : f ? "Afinal trabalhamos" : "Não trabalhamos"),
+          React.createElement("button", { onClick: function() { setDiaAberto(null); }, style: Object.assign({}, btnX, { flex: fer ? 1 : "none" }) }, "Fechar"))));
+  })(), selJob && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 16 }, onClick: function() {
     setSelJob(null);
     setPopupAction(null);
   } }, /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 18, width: "100%", maxWidth: 420, maxHeight: "90vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }, onClick: function(e) {
@@ -6007,7 +5999,7 @@ function Routes() {
             })
           )
         ) : /* @__PURE__ */ React.createElement("div", null,
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#92400E", marginBottom: 8 } }, "\uD83D\uDCC5 Este dia \xE9 feriado nacional."),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#92400E", marginBottom: 8 } }, isFeriado(cf.date) ? "\uD83D\uDCC5 Este dia \xE9 feriado nacional." : "\uD83D\uDCC5 A empresa n\xE3o trabalha neste dia."),
           /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } },
             /* @__PURE__ */ React.createElement("input", { type: "date", style: Object.assign({}, inp, { width: 160 }), onChange: function(e) {
               var novaData = e.target.value;
@@ -10127,7 +10119,7 @@ async function encolherFoto(file) {
 // ===== Copia de seguranca da base de dados =====
 // Le TODAS as tabelas, confere o numero de linhas contra o que a base diz ter, e so
 // depois diz que esta feita. Uma copia que falhe em silencio e pior do que nenhuma.
-const COPIA_LISTA_FIXA = ["elemento","elemento_parte","elemento_tarefa","levantamento","levantamento_elemento","levantamento_zona","checklist_notas","tipo_zona","tipo_zona_elemento","ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
+const COPIA_LISTA_FIXA = ["dias_sem_trabalho","elemento","elemento_parte","elemento_tarefa","levantamento","levantamento_elemento","levantamento_zona","checklist_notas","tipo_zona","tipo_zona_elemento","ajuste_dias_recibo_verde","alertas_dispensados","alertas_rota","ausencias","ausencias_confirmacao","avaliacoes","avaliacoes_internas","avaliacoes_mensais","cash_config","cash_movimentos","categorias_colaborador","checklist_lalf_marcacoes","client_contacts","client_notes","clientes","config","despesas","entradas_dashboard","esquecimentos_anulados","esquecimentos_confirmados","fardamento","financeiro","formacao_docs","fornecedores","fotos_cliente","funcionarios","funcionarios_docs","funcionarios_rh","gestores","historico_financeiro","leads","leads_recrutamento","metas_financeiras","notas_colaborador","notas_operacionais","notas_servico","obras","ordenado_gerencia","pagamentos_movimentos","partilhas_vistas","pedidos_colaboradores","pedidos_extra","picagens_armazem","premio_assiduidade_opcional","price_list","produtos","qr_aberturas","servicos","servicos_ocasionais","stock_movimentos","stock_produtos","voltas_fixas"];
 var SC_LALF_CACHE = "SC_LALF_CACHE_V1";
 // Ultimo aviso de marcacao recusada. Serve para nao encher o ecra de avisos
 // quando se marca ou desmarca uma zona inteira e o servidor recusa todos.
@@ -14172,7 +14164,7 @@ function RelatorioMensal() {
     var d = new Date(anoRef, mesRef, 1);
     var count = 0;
     while (d.getMonth() === mesRef) {
-      if (d.getDay() !== 0 && d.getDay() !== 6 && !isFeriado(localDateStr(d))) count++;
+      if (d.getDay() !== 0 && d.getDay() !== 6 && !naoSeTrabalha(localDateStr(d))) count++;
       d.setDate(d.getDate() + 1);
     }
     return count;
@@ -14263,7 +14255,7 @@ function RelatorioMensal() {
     var ehMesCorrenteRel = (ano === now.getFullYear() && mes === now.getMonth());
     var fimRefRel = ehMesCorrenteRel ? now : new Date(ano, mes + 1, 0);
     var diasUteisPassadosRel = 0; var dCurRel = new Date(ano, mes, 1);
-    while (dCurRel <= fimRefRel) { if (dCurRel.getDay() !== 0 && dCurRel.getDay() !== 6 && !isFeriado(localDateStr(dCurRel))) diasUteisPassadosRel++; dCurRel.setDate(dCurRel.getDate() + 1); }
+    while (dCurRel <= fimRefRel) { if (dCurRel.getDay() !== 0 && dCurRel.getDay() !== 6 && !naoSeTrabalha(localDateStr(dCurRel))) diasUteisPassadosRel++; dCurRel.setDate(dCurRel.getDate() + 1); }
     var proporcaoRel = diasUteisMesRel > 0 ? diasUteisPassadosRel / diasUteisMesRel : 1;
     var custoHoraAlocadaMapRel = {};
     var mStartRel = new Date(ano, mes, 1);
@@ -14279,7 +14271,7 @@ function RelatorioMensal() {
         var d1 = new Date((a.data_inicio || "") + "T12:00:00"), d2 = new Date((a.data_fim || a.data_inicio || "") + "T12:00:00");
         var dd = new Date(Math.max(d1, mStartRel)), de = new Date(Math.min(d2, fimRefRel));
         if (a.parcial && a.hora_inicio && a.hora_fim) { if (dd <= de) horasAusE += horasReais(a.hora_inicio, a.hora_fim); }
-        else { var n = 0; while (dd <= de) { if (dd.getDay() !== 0 && dd.getDay() !== 6 && !isFeriado(localDateStr(dd))) n++; dd.setDate(dd.getDate() + 1); } horasAusE += n * horasDiaE; }
+        else { var n = 0; while (dd <= de) { if (dd.getDay() !== 0 && dd.getDay() !== 6 && !naoSeTrabalha(localDateStr(dd))) n++; dd.setDate(dd.getDate() + 1); } horasAusE += n * horasDiaE; }
       });
       var horasPresenca = Math.max(0, diasUteisPassadosRel * horasDiaE - horasAusE);
       custoHoraAlocadaMapRel[e.id] = horasPresenca > 0 ? (cc.total * proporcaoRel) / horasPresenca : 0;
