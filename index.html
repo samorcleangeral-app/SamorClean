@@ -18723,11 +18723,11 @@ function ChecklistPlano(props) {
         React.createElement("span", { style: cabS },
           [(job.cn || ""), abertaEm ? ("aberta às " + new Date(abertaEm).toTimeString().slice(0, 5)) : null, nomes[empId] || null].filter(Boolean).join(" · "))),
       React.createElement("div", { style: corpo },
-        previsto > 0 ? React.createElement("div", { style: { background: "#fff", borderRadius: 12, padding: "13px 15px", marginBottom: 12 } },
-          React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, color: "#44576D", marginBottom: 9 } },
+        abertaEm || previsto > 0 ? React.createElement("div", { style: { background: "#fff", borderRadius: 12, padding: "13px 15px", marginBottom: 12 } },
+          React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 700, color: "#44576D", marginBottom: previsto > 0 ? 9 : 0 } },
             React.createElement("span", null, phMinutos(decorrido) + " nesta zona"),
-            React.createElement("span", { style: { fontWeight: 500, color: "#7B8A9C" } }, previsto + (previsto === 1 ? " previsto" : " previstos") + (z.lev_zona_id && pessoas > 1 ? " a " + (["", "", "duas", "três", "quatro"][pessoas] || pessoas) : ""))),
-          React.createElement("div", { style: { height: 7, background: "#DDE5EE", borderRadius: 4, overflow: "hidden" } },
+            React.createElement("span", { style: { fontWeight: 500, color: "#7B8A9C" } }, !(previsto > 0) ? "sem tempo previsto" : previsto + (previsto === 1 ? " previsto" : " previstos") + (z.lev_zona_id && pessoas > 1 ? " a " + (["", "", "duas", "três", "quatro"][pessoas] || pessoas) : ""))),
+          !(previsto > 0) ? null : React.createElement("div", { style: { height: 7, background: "#DDE5EE", borderRadius: 4, overflow: "hidden" } },
             React.createElement("div", { style: { height: "100%", width: pct + "%", background: "#2D6CA8", borderRadius: 4 } }))) : null,
 
         (function() {
