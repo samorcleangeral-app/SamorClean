@@ -1234,8 +1234,146 @@ function calcValorFaturacao(c, jobs, horas) {
   if (isOrcamento) return { valor: jobs.reduce(function(s, j) { return s + (j.val || 0); }, 0), tipo: "orcamento" };
   var tipoFat = c.tipo_faturacao || "hora";
   if (tipoFat === "mensal") return { valor: parseFloat(c.valor_visita) || 0, tipo: "mensal" };
-  if (tipoFat === "visita") return { valor: jobs.reduce(function(s, j) { return s + (parseFloat(j.val) || 0); }, 0), tipo: "visita" };
+  if (tipoFat === "visita") return { valor: jobs.reduce(function(s, j) { return s + finValorServico(j, c); }, 0), tipo: "visita" };
   return { valor: horas * (c.price_per_hour || 0), tipo: "hora" };
+}
+// ── CONTA UNICA DO MES ──
+// Geral, Graficos, Anual, Estado, Relatorio e pagina inicial faziam cada um a sua conta, e
+// por isso nao batiam certo. Agora ha uma so: finMes. Quem precisar de um numero do mes
+// vem busca-lo aqui; nao se volta a somar servicos noutro lado. Tudo sem IVA, salvo o que
+// diz ComIva. (30/Dez/2026)
+function finValorServico(j, c) {
+  var v = parseFloat(j.val) || 0;
+  if (v > 0 || j.val_manual || !c || c.tipo_faturacao !== "visita") return v;
+  return parseFloat(c.valor_visita) || 0;   // visita que ficou gravada a zero sem ninguem o ter posto
+}
+function finPessoaConta(e, rhArr, ym, feitos) {
+  var rh = (rhArr || []).find(function(r) { return r.funcionario_id === e.id; });
+  if (e.ativo === false) return rh && rh.ultimo_dia ? colabNoMes(e, rhArr, ym, false) : contaNoPeriodo(e, feitos);
+  if (rh && rh.data_admissao && String(rh.data_admissao).slice(0, 7) > ym) return contaNoPeriodo(Object.assign({}, e, { ativo: false }), feitos);
+  return true;
+}
+// Quanto custou ate hoje: o contrato conta pelos dias uteis ja passados, o recibo verde pelos dias que veio.
+function finCustoAteHoje(cc, prop) {
+  if (cc.tipo !== "Recibo Verde") return cc.total * prop;
+  var dias = cc.recibo ? cc.recibo.aPagar : cc.total;
+  return dias + (cc.total - dias) * prop;
+}
+function finProporcao(ref) {
+  var tot = calcDiasUteisMes(ref), pas = 0, d = new Date(ref.getFullYear(), ref.getMonth(), 1);
+  while (d <= ref) { if (d.getDay() !== 0 && d.getDay() !== 6 && !isFeriado(localDateStr(d))) pas++; d.setDate(d.getDate() + 1); }
+  return tot > 0 ? pas / tot : 1;
+}
+async function finCarregar(de, ate) {
+  var ini = de + "-01", fim = localDateStr(new Date(parseInt(ate.slice(0, 4)), parseInt(ate.slice(5, 7)), 0));
+  var iniAno = de.slice(0, 4) + "-01-01", a1 = de.slice(0, 4), a2 = ate.slice(0, 4);
+  var r = await Promise.all([
+    db.list("clientes", "?select=id,name,iva_type,service,tipo_faturacao,valor_visita,cliente_principal_id&excluir_financeiro=is.false"),
+    db.list("servicos", "?select=*&date=gte." + ini + "&date=lte." + fim),
+    db.list("despesas", "?select=*&data=gte." + ini + "&data=lte." + fim),
+    db.list("stock_movimentos", "?select=created_at,quantidade,valor_unitario,tipo&tipo=in.(saida,ajuste)&created_at=gte." + ini),
+    db.list("pagamentos_movimentos", "?select=*&order=data_pagamento.desc"),
+    db.list("obras", "?select=*&order=data_adjudicacao.desc"),
+    db.list("funcionarios", "?select=*"),
+    db.list("funcionarios_rh", "?select=*"),
+    db.list("ausencias", "?select=*&data_inicio=lte." + fim + "&or=(data_fim.gte." + iniAno + ",data_fim.is.null)"),
+    db.list("ordenado_gerencia", "?select=*&order=ano.desc,mes.desc"),
+    db.list("premio_assiduidade_opcional", "?select=*&ano=gte." + a1 + "&ano=lte." + a2),
+    db.list("ajuste_dias_recibo_verde", "?select=*&ano=gte." + a1 + "&ano=lte." + a2),
+    db.list("avaliacoes", "?select=stars,funcionario_id,servico_id,created_at&created_at=gte." + ini),
+    db.list("avaliacoes_mensais", "?select=funcionario_id,mes,nota_final"),
+    db.list("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + ini),
+    db.list("esquecimentos_anulados", "?select=*"),
+    db.list("clientes", "?select=id,tolerancia_minutos"),
+    db.list("historico_financeiro", "?select=ano,mes,despesas,faturado&order=ano.asc,mes.asc")
+  ]);
+  var x = { clientes: r[0] || [], servicos: r[1] || [], despesas: r[2] || [], stock: r[3] || [], pagamentos: r[4] || [], obras: r[5] || [], emps: r[6] || [], rh: r[7] || [], abs: r[8] || [], ordGer: r[9] || [], avs: r[12] || [], avsMensais: r[13] || [], picagens: r[14] || [], premios: {}, ajustes: {}, anulServ: {}, anulArm: {}, tol: {}, hist: {}, svcDatas: {} };
+  function porMes(lista, campo, alvo) { (lista || []).forEach(function(p) { var k = p.ano + "-" + String(p.mes).padStart(2, "0"); (alvo[k] = alvo[k] || {})[p.funcionario_id] = parseFloat(p[campo]) || 0; }); }
+  porMes(r[10], "valor", x.premios); porMes(r[11], "dias_extra", x.ajustes);
+  (r[15] || []).forEach(function(a) { if (a.tipo_picagem === "armazem") x.anulArm[a.funcionario_id + "|" + a.dia_ref] = a.motivo || "x"; else x.anulServ[a.funcionario_id + "|" + a.servico_id + "|" + a.tipo_picagem] = a.motivo || "x"; });
+  (r[16] || []).forEach(function(c) { if (c.tolerancia_minutos != null) x.tol[c.id] = c.tolerancia_minutos; });
+  (r[17] || []).forEach(function(h) { x.hist[h.ano + "-" + String(h.mes).padStart(2, "0")] = h; });
+  x.servicos.forEach(function(j) { x.svcDatas[j.id] = j.date; });
+  return x;
+}
+function finMes(ym, x) {
+  var hoje = new Date(), hojeYM = localDateStr(hoje).slice(0, 7), corrente = ym === hojeYM;
+  var o = { ym: ym, corrente: corrente, fatSemIva: 0, fatComIva: 0, visitas: 0, avencas: 0, obras: 0, prevSemIva: 0, prevComIva: 0, recebido: 0, recebidoSemIva: 0, falta: 0, ivaVendas: 0, despesas: 0, material: 0, mo: 0, equipa: 0, gerencia: 0, custos: 0, margem: 0, operou: false, porCliente: {} };
+  if (ym > hojeYM) return o;
+  function cent(v) { return Math.round(v * 100) / 100; }   // cada parcela ao centimo, para as somas do ecra baterem
+  var cm = {}; x.clientes.forEach(function(c) { cm[c.id] = c; });
+  function mae(c) { return cm[c.cliente_principal_id] || c; }
+  var doMes = x.servicos.filter(function(j) { return (j.date || "").slice(0, 7) === ym && j.status !== "cancelado" && cm[j.client_id]; });
+  var feitos = doMes.filter(function(j) { return j.status === "completed"; });
+  var movs = {};
+  x.pagamentos.forEach(function(p) { if (p.mes !== ym || !cm[p.client_id]) return; var g = mae(cm[p.client_id]).id; movs[g] = (movs[g] || 0) + (parseFloat(p.valor) || 0); });
+  var grupos = {};
+  doMes.forEach(function(j) { var g = mae(cm[j.client_id]).id; (grupos[g] = grupos[g] || []).push(j); });
+  Object.keys(movs).forEach(function(g) { grupos[g] = grupos[g] || []; });
+  Object.keys(grupos).forEach(function(g) {
+    var c = cm[g], js = grupos[g], ok = js.filter(function(j) { return j.status === "completed"; });
+    var l = { nome: c.name, semIva: 0, comIva: 0, recebido: 0, falta: 0 }, total = 0, antigos = 0, ivaT = c.iva_type || "normal";
+    if (c.tipo_faturacao === "mensal") {
+      var av = x.clientes.reduce(function(t, k) { return k.tipo_faturacao === "mensal" && mae(k).id === g ? t + (parseFloat(k.valor_visita) || 0) : t; }, 0);
+      var extra = ok.reduce(function(t, j) { return t + (j.val_manual ? (parseFloat(j.val) || 0) : 0); }, 0);
+      // No mes em curso a avenca ganha-se com as visitas feitas; num mes fechado conta inteira.
+      var ganho = !ok.length ? 0 : corrente ? av * ok.length / js.length : av;
+      l.semIva = cent(ganho + extra); l.comIva = aplicaIva(l.semIva, ivaT); total = aplicaIva(av + extra, ivaT);
+      if (js.length) { o.prevSemIva += Math.max(0, av - ganho); o.prevComIva += aplicaIva(Math.max(0, av - ganho), ivaT); o.ivaVendas += total - (av + extra); }
+      o.avencas += l.semIva;
+      if (js.some(function(j) { return j.paid; })) antigos = total;
+    } else {
+      js.forEach(function(j) {
+        var v = finValorServico(j, cm[j.client_id]), vi = aplicaIva(v, j.iva_override || cm[j.client_id].iva_type || "normal");
+        total += vi;
+        if (j.status !== "completed") { o.prevSemIva += v; o.prevComIva += vi; return; }
+        l.semIva += v; l.comIva += vi; o.ivaVendas += vi - v;
+        antigos += j.paid ? vi : Math.min(vi, aplicaIva(parseFloat(j.valor_pago_parcial) || 0, j.iva_override || cm[j.client_id].iva_type || "normal"));
+        if (c.tipo_faturacao === "orcamento") o.obras += v; else o.visitas += v;
+      });
+    }
+    var pago = (movs[g] || 0) + antigos;
+    if (c.tipo_faturacao === "orcamento") {
+      // As obras pagam-se por fases: o que falta le-se na propria obra, nao no mes.
+      var obs = x.obras.filter(function(b) { return b.client_id === g; });
+      var pend = obs.reduce(function(t, b) { var pg = x.pagamentos.reduce(function(u, p) { return p.obra_id === b.id ? u + (parseFloat(p.valor) || 0) : u; }, 0); return t + Math.max(0, aplicaIva(parseFloat(b.valor_orcamento) || 0, ivaT) - pg); }, 0);
+      l.recebido = movs[g] ? movs[g] : antigos;
+      l.falta = Math.max(0, obs.length ? Math.min(l.comIva, pend) : l.comIva - antigos);
+    } else {
+      l.recebido = Math.min(pago, total);
+      l.falta = Math.max(0, l.comIva - pago);
+    }
+    o.fatSemIva += l.semIva; o.fatComIva += l.comIva; o.recebido += l.recebido; o.falta += l.falta;
+    o.recebidoSemIva += l.recebido * (l.comIva > 0 ? l.semIva / l.comIva : aplicaIva(1, ivaT) ? 1 / aplicaIva(1, ivaT) : 1);
+    o.porCliente[g] = l;
+  });
+  o.despesas = x.despesas.reduce(function(t, d) { return d.is_stock || (d.data || "").slice(0, 7) !== ym ? t : t + (parseFloat(d.valor) || 0); }, 0);
+  o.material = cent(consumoMaterialPorMes(x.stock)[ym] || 0);
+  o.operou = feitos.length > 0;
+  // Sem servicos nesse mes a empresa ainda nao trabalhava com a app: nao se inventa mao de obra.
+  if (o.operou || corrente) {
+    var a = parseInt(ym.slice(0, 4)), m = parseInt(ym.slice(5, 7)), ref = corrente ? hoje : new Date(a, m, 0);
+    var prop = corrente ? finProporcao(ref) : 1;
+    var pic = x.picagens.filter(function(p) { return (p.created_at || "").slice(0, 7) === ym; });
+    x.emps.forEach(function(e) {
+      if (!finPessoaConta(e, x.rh, ym, feitos)) return;
+      var dp = calcDadosProdColab(e, { avaliacoes: x.avs, avaliacoesMensais: x.avsMensais, svcDatas: x.svcDatas, picagensArm: pic, monthJobs: feitos, mesYM: ym, anuladosArm: x.anulArm });
+      o.equipa += cent(finCustoAteHoje(calcCustoColaboradorMes(e, x.rh, x.abs, feitos, ref, x.ajustes[ym] || {}, x.premios[ym] || {}, dp, x.anulServ, x.tol, pic, x.anulArm), prop));
+    });
+    var og = x.ordGer.find(function(q) { return q.ano === a && q.mes === m; });
+    o.gerencia = og ? cent((parseFloat(og.valor) || 0) * 1.2375 * prop) : 0;
+  }
+  o.mo = o.equipa + o.gerencia;
+  o.custos = o.despesas + o.material + o.mo;
+  o.margem = o.fatSemIva - o.custos;
+  return o;
+}
+// O mesmo, mas respeitando os meses fechados a mao no historico (os de antes da app).
+function finMesFechado(ym, x) {
+  var h = x.hist[ym], o = finMes(ym, x);
+  if (!h || o.corrente) return o;
+  var f = parseFloat(h.faturado) || 0, c = parseFloat(h.despesas) > 0 ? parseFloat(h.despesas) : o.custos;
+  return Object.assign({}, o, { fatSemIva: f, custos: c, margem: f - c, operou: true, historico: true });
 }
 function Finance() {
   const [loading, setLoading] = useState(true);
@@ -1316,14 +1454,14 @@ function Finance() {
     var linhas = jobs.slice().sort(function(a, b) { return a.date < b.date ? -1 : 1; }).map(function(j) {
       var v = withIva(j.val || 0, j);
       var vPago = valorPagoDoJob(j);
-      var estado = j.paid ? "Pago" : vPago > 0 ? "Parcial (" + fmt(vPago) + "\u20AC)" : "Pendente";
+      var estado = j.paid ? "Pago" : vPago > 0 ? "Parcial (" + fmt(vPago) + ")" : "Pendente";
       var cor = j.paid ? "#16A34A" : vPago > 0 ? "#F59E0B" : "#DC2626";
-      return "<tr><td style='padding:8px 10px'>" + new Date(j.date + "T12:00:00").toLocaleDateString("pt-PT") + "</td><td style='padding:8px 10px'>" + j.svc + "</td><td style='padding:8px 10px;text-align:right'>" + fmt(v) + "\u20AC</td><td style='padding:8px 10px;text-align:center;font-weight:700;color:" + cor + "'>" + estado + "</td></tr>";
+      return "<tr><td style='padding:8px 10px'>" + new Date(j.date + "T12:00:00").toLocaleDateString("pt-PT") + "</td><td style='padding:8px 10px'>" + j.svc + "</td><td style='padding:8px 10px;text-align:right'>" + fmt(v) + "</td><td style='padding:8px 10px;text-align:center;font-weight:700;color:" + cor + "'>" + estado + "</td></tr>";
     }).join("");
     var totalPago = jobs.reduce(function(s, j) { return s + valorPagoDoJob(j); }, 0);
     var totalPendente = jobs.reduce(function(s, j) { return s + valorPendenteDoJob(j); }, 0);
     const win = window.open("", "_blank");
-    win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Conta Corrente \u2014 " + nomeCliente + "</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:16px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:8px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}.resumo{display:flex;gap:24px;margin-bottom:20px}.resumo div{background:#F8FAFC;border-radius:8px;padding:10px 16px}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Conta Corrente \u2014 " + nomeCliente + "</h2><div class='resumo'><div><b>Total pago:</b> " + fmt(totalPago) + "\u20AC</div><div><b>Total pendente:</b> " + fmt(totalPendente) + "\u20AC</div></div><table><thead><tr><th>Data</th><th>Servi\xE7o</th><th style='text-align:right'>Valor</th><th style='text-align:center'>Estado</th></tr></thead><tbody>" + linhas + "</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>");
+    win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Conta Corrente \u2014 " + nomeCliente + "</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:16px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:8px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}.resumo{display:flex;gap:24px;margin-bottom:20px}.resumo div{background:#F8FAFC;border-radius:8px;padding:10px 16px}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Conta Corrente \u2014 " + nomeCliente + "</h2><div class='resumo'><div><b>Total pago:</b> " + fmt(totalPago) + "</div><div><b>Total pendente:</b> " + fmt(totalPendente) + "</div></div><table><thead><tr><th>Data</th><th>Servi\xE7o</th><th style='text-align:right'>Valor</th><th style='text-align:center'>Estado</th></tr></thead><tbody>" + linhas + "</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>");
     win.document.close();
   }
   const [selMargemCliente, setSelMargemCliente] = useState(null);
@@ -1366,18 +1504,12 @@ function Finance() {
     var ini = localDateStr(new Date(ano, mesIni, 1));
     var fim = localDateStr(new Date(ano, mesIni + 3, 0));
     Promise.all([
-      db.list("servicos", "?select=val,client_id,val_manual&status=eq.completed&date=gte." + ini + "&date=lte." + fim),
-      db.list("clientes", "?select=id,iva_type"),
+      finCarregar(ini.slice(0, 7), fim.slice(0, 7)),
       db.list("despesas", "?select=valor,iva_percentagem,iva_dedutivel,iva_percentagem_dedutivel&data=gte." + ini + "&data=lte." + fim)
     ]).then(function(r) {
-      var servs = r[0] || [], cls = r[1] || [], desps = r[2] || [];
-      var ivaCli = {};
-      cls.forEach(function(c) { ivaCli[c.id] = c.iva_type || "normal"; });
-      var ivaLiquidado = 0;
-      servs.forEach(function(s) {
-        if (ivaCli[s.client_id] === "autoliquida\xE7\xE3o") return;
-        ivaLiquidado += (parseFloat(s.val) || 0) * 0.23;
-      });
+      var desps = r[1] || [];
+      // Avencas incluidas e clientes excluidos do financeiro de fora: a mesma conta do Geral.
+      var ivaLiquidado = [0, 1, 2].reduce(function(t, i) { return t + finMes(localDateStr(new Date(ano, mesIni + i, 1)).slice(0, 7), r[0]).ivaVendas; }, 0);
       var ivaDedutivel = 0;
       desps.forEach(function(d) {
         if (!d.iva_dedutivel) return;
@@ -1405,7 +1537,8 @@ function Finance() {
   const [rhData, setRhData] = useState([]);
   const [emps, setEmps] = useState([]);
   const [absData, setAbsData] = useState([]);
-  const [finTab, setFinTab] = useState("geral");
+  const [finTab, setFinTab] = useState(function() { var t = window.__finTab; window.__finTab = null; return t || "geral"; });
+  const [finX, setFinX] = useState(null);
   const [selColabCusto, setSelColabCusto] = useState(null);
   const [cashConfig, setCashConfig] = useState(null);
   const [cashMovimentos, setCashMovimentos] = useState([]);
@@ -1457,8 +1590,10 @@ function Finance() {
       db.list("stock_movimentos", "?select=created_at,quantidade,valor_unitario,tipo&tipo=in.(saida,ajuste)&created_at=gte." + sixMonthsAgo),
       db.list("avaliacoes", "?select=stars,funcionario_id,servico_id,created_at&created_at=gte." + new Date(now.getFullYear(), now.getMonth() - 2, 1).toISOString()),
       db.list("avaliacoes_mensais", "?select=funcionario_id,mes,nota_final"),
-      db.list("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + monthStart + "&created_at=lt." + nextMonthStart)
+      db.list("picagens_armazem", "?select=funcionario_id,tipo,created_at&created_at=gte." + monthStart + "&created_at=lt." + nextMonthStart),
+      finCarregar((Math.min(finAno, hojeReal.getFullYear()) - 1) + "-01", Math.max(finAno, hojeReal.getFullYear()) + "-12")
     ]).then(function(results) {
+      setFinX(results[23]);
       const cm = {};
       (results[2] || []).forEach(function(c) { cm[c.id] = c; });
       setMonthJobs((results[0] || []).filter(function(j) { return cm[j.client_id]; }));
@@ -1484,18 +1619,18 @@ function Finance() {
       var premiosMap = {};
       (results[17] || []).forEach(function(p) { premiosMap[p.funcionario_id] = parseFloat(p.valor) || 0; });
       setPremiosOpcionais(premiosMap);
-      var historicoDesp = (results[17] || []).filter(function(h) { return parseFloat(h.despesas) > 0; }).slice(0, 3);
+      var historicoDesp = (results[18] || []).filter(function(h) { return parseFloat(h.despesas) > 0; }).slice(0, 3);
       var mediaDesp = historicoDesp.length > 0 ? historicoDesp.reduce(function(s, h) { return s + parseFloat(h.despesas); }, 0) / historicoDesp.length : 0;
       setDespesaMediaMensal(mediaDesp);
-      var historicoFat = (results[17] || []).filter(function(h) { return parseFloat(h.despesas) > 0; }).slice(0, 3);
+      var historicoFat = (results[18] || []).filter(function(h) { return parseFloat(h.despesas) > 0; }).slice(0, 3);
       var mediaFat = historicoFat.length > 0 ? historicoFat.reduce(function(s, h) { return s + (parseFloat(h.faturado) || 0); }, 0) / historicoFat.length : 0;
       setReceitaMediaMensal(mediaFat);
       setClientsMap(cm);
       setClientes(results[2] || []);
-      setStockSaidas(results[18] || []);
+      setStockSaidas(results[19] || []);
       db.list("pagamentos_movimentos", "?select=*&order=data_pagamento.desc").then(function(mv) { setPagMovimentos(mv || []); });
       db.list("historico_financeiro", "?select=ano,mes,despesas,faturado&order=ano.asc,mes.asc").then(function(h) { setHistFin(h || []); });
-      db.list("despesas", "?select=data,valor,categoria&data=gte." + localDateStr(new Date(now.getFullYear(), now.getMonth() - 11, 1))).then(function(dc) { setDespCatPer(dc || []); });
+      db.list("despesas", "?select=data,valor,categoria,is_stock&data=gte." + localDateStr(new Date(now.getFullYear(), now.getMonth() - 11, 1))).then(function(dc) { setDespCatPer(dc || []); });
       db.list("esquecimentos_anulados", "?select=*").then(function(an) { var ms = {}, ma = {}; (an || []).forEach(function(a) { if (a.tipo_picagem === "armazem") { ma[a.funcionario_id + "|" + a.dia_ref] = a.motivo || "x"; } else { ms[a.funcionario_id + "|" + a.servico_id + "|" + a.tipo_picagem] = a.motivo || "x"; } }); setAnulServ(ms); setAnulArm(ma); });
       db.list("clientes", "?select=id,tolerancia_minutos").then(function(cl) { var tm = {}; (cl || []).forEach(function(c) { if (c.tolerancia_minutos != null) tm[c.id] = c.tolerancia_minutos; }); setTolCli(tm); });
       setDespesas(results[3] || []);
@@ -1949,50 +2084,18 @@ function Finance() {
   while (_dG <= now) { if (_dG.getDay() !== 0 && _dG.getDay() !== 6 && !isFeriado(localDateStr(_dG))) _diasPassG++; _dG.setDate(_dG.getDate() + 1); }
   var _propMesG = _diasUteisMesG > 0 ? _diasPassG / _diasUteisMesG : 1;
   var nowStr = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
-  // ─── RECEITA — FONTE ÚNICA ───────────────────────────────────────────────
-  // Regra simples: receita é receita, venha de onde vier.
-  //   REALIZADO = todos os serviços CONCLUÍDOS do mês (hora, visita e obra/orçamento),
-  //               somados valor a valor — é onde o dinheiro das obras também está.
-  //   + AVENÇA dos clientes mensais (os serviços deles valem 0; o valor está na ficha,
-  //               no valor mensal), proporcional aos dias decorridos no mês corrente.
-  //   PREVISÃO = serviços ainda por concluir (agendados) + resto da avença do mês.
-  // monthJobs já vem filtrado a status=completed; monthJobsAll traz todos (p/ o agendado).
-  const _servReal = monthJobs.reduce(function(acc, j) {
-    var cR = clientsMap[j.client_id];
-    if (cR && (cR.cliente_principal_id || cR.excluir_financeiro === true || cR.tipo_faturacao === "mensal")) return acc;
-    var v = j.val || 0;
-    acc.sIva += v; acc.cIva += withIva(v, j); acc.pg += valorPagoDoJob(j);
-    return acc;
-  }, { sIva: 0, cIva: 0, pg: 0 });
-  const _servAg = monthJobsAll.reduce(function(acc, j) {
-    if (j.status === "completed" || j.status === "cancelado") return acc;
-    var cR = clientsMap[j.client_id];
-    if (cR && (cR.cliente_principal_id || cR.excluir_financeiro === true || cR.tipo_faturacao === "mensal")) return acc;
-    var v = j.val || 0;
-    acc.sIva += v; acc.cIva += withIva(v, j);
-    return acc;
-  }, { sIva: 0, cIva: 0 });
-  const _avenca = clientes.reduce(function(acc, c) {
-    if (c.cliente_principal_id || c.excluir_financeiro === true || c.tipo_faturacao !== "mensal") return acc;
-    // A avença ganha-se fazendo as visitas, não com o calendário a andar. Mesma regra da margem por
-    // cliente ("conta só as visitas feitas, para bater com o custo"), para os dois ecrãs darem o mesmo.
-    // A aba Faturação conta a avença inteira de propósito: essa responde a "o que vou emitir", não a "o que ganhei".
-    var base = avencaGrupo(c);
-    var totVis = nVisitasMesGrupo(c, monthJobsAll);
-    var feitas = jobsDoGrupo(c, monthJobs).length;
-    var fr = totVis > 0 ? Math.min(1, feitas / totVis) : 0;
-    var hoje = base * fr;
-    acc.sIva += hoje; acc.cIva += aplicaIva(hoje, c.iva_type); acc.pg += pagoMesComIva(c.id, mesActualStr);
-    var resto = base - hoje;                           // o que falta do mês = previsão
-    acc.agSem += resto; acc.agCom += aplicaIva(resto, c.iva_type);
-    return acc;
-  }, { sIva: 0, cIva: 0, pg: 0, agSem: 0, agCom: 0 });
-  const fatSemIva = _servReal.sIva + _avenca.sIva;   // REALIZADO (concluído) até hoje
-  const fatComIva = _servReal.cIva + _avenca.cIva;
-  const recebido = _servReal.pg + _avenca.pg;
-  const divida = Math.max(0, fatComIva - recebido);
-  const previsaoReceitaSemIva = _servAg.sIva + _avenca.agSem;   // agendado/por fazer este mês
-  const previsaoReceitaComIva = _servAg.cIva + _avenca.agCom;
+  // O mes que esta no ecra, pela conta unica. Usa o que acabou de mudar aqui (pagamentos, premios).
+  var _ymVisto = finAno + "-" + String(finMesIdx + 1).padStart(2, "0");
+  const contaMes = finMes(_ymVisto, Object.assign({}, finX || { clientes: [], servicos: [], despesas: [], stock: [], emps: [], rh: [], abs: [], avs: [], avsMensais: [], picagens: [], premios: {}, ajustes: {}, anulServ: {}, anulArm: {}, tol: {}, svcDatas: {} }, {
+    servicos: monthJobsAll, pagamentos: pagMovimentos, obras: obras,
+    premios: { [_ymVisto]: premiosOpcionais }, ajustes: { [_ymVisto]: ajustesRecibo },
+    ordGer: ordenadoGerencia ? [ordenadoGerencia] : []
+  }));
+  const fatSemIva = contaMes.fatSemIva;   // REALIZADO (concluído) até hoje
+  const fatComIva = contaMes.fatComIva;
+  const recebido = contaMes.recebido;
+  const divida = contaMes.falta;
+  const previsaoReceitaSemIva = contaMes.prevSemIva;   // agendado/por fazer este mês
   // Dívida por mês dos clientes "por visita"/"hora" (consistente com a conta corrente)
   const byClientCobrarVisita = (function() {
     var out = {};
@@ -2094,7 +2197,7 @@ function Finance() {
       projecao += av;
       pago += avencaPagoComIva(c.id, mesActualStr);
     });
-    return { faturado: faturado, pago: pago, porPagar: dividaTotalAcumulada, projecao: projecao };
+    return { faturado: faturado, pago: contaMes.recebido, porPagar: dividaTotalAcumulada, projecao: projecao };
   })();
   // Material: a margem conta o CONSUMO do mês (regular), não a compra (às pancadas).
   // A compra fica como existência no stock. Regra alinhada com a margem por cliente.
@@ -2159,54 +2262,15 @@ function Finance() {
     });
     return totDias;
   }
-  const totalCustoMaoObraGeral = emps.filter(function(e) { return contaNoPeriodo(e, monthJobs); }).reduce(function(s, e) {
-    var rhE = rhData.find(function(r) { return r.funcionario_id === e.id; });
-    if (rhE && rhE.tipo_contrato === "Recibo Verde") { return s + rvDiasTrabalhados(e.id, today) * (parseFloat(rhE.valor_dia) || 0); }   // RV: dias reais × valor/dia, SEM proporção
-    return s + custoColaborador(e).total * _propMesG;   // Contrato: proporcional aos dias úteis decorridos
-  }, 0) + custoOrdenadoGerenciaTotal * _propMesG;   // Gerência: proporcional
-  const margemBruta = fatSemIva - totalCustos - totalCustoMaoObraGeral;
+  const totalCustoMaoObraGeral = contaMes.mo;
+  const margemBruta = contaMes.margem;
   const margemPct = fatSemIva > 0 ? Math.round(margemBruta / fatSemIva * 100) : 0;
-  // O mês EM CURSO do bolo usa a mesma conta do cartão "Margem Bruta do Mês":
-  // receita realizada até hoje e mão de obra proporcional aos dias decorridos (não o mês inteiro).
-  // Assim a última linha do bolo bate ao cêntimo com a margem do mês. Meses fechados ficam como estão.
-  function margemComMesCorrente(margemArr, anoArr) {
-    if (!margemArr || !margemArr.length) return margemArr || [];
-    var caM = now.getFullYear(), cmM = now.getMonth();
-    var arr = margemArr;
-    if (anoArr === caM) {
-      arr = margemArr.map(function(x) {
-        if (x.mes !== cmM) return x;
-        return { mes: cmM, fatSemIva: fatSemIva, desp: fatSemIva - margemBruta, margem: margemBruta, operou: (fatSemIva > 0 || x.operou) };
-      });
-    }
-    var acc = 0;
-    return arr.map(function(x) {
-      var o = { mes: x.mes, fatSemIva: x.fatSemIva, desp: x.desp, margem: x.margem, operou: x.operou, acumulado: 0 };
-      if (o.operou) acc += o.margem;
-      o.acumulado = acc;
-      return o;
-    });
-  }
   const custosCat = {};
   despesas.forEach(function(d) {
+    if (d.is_stock) return;   // compra de material e existencia, nao custo
     const cat = d.categoria || "Outro";
-    custosCat[cat] = (custosCat[cat] || 0) + d.valor;
+    custosCat[cat] = (custosCat[cat] || 0) + (parseFloat(d.valor) || 0);
   });
-  var ultimaSemanaCompleta = (function() {
-    var lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-    var d = new Date(lastDay);
-    while (d.getDay() !== 1) { d.setDate(d.getDate() - 1); }
-    return { inicio: d, fim: d };
-  })();
-  var hojeStr = localDateStr(now);
-  var mostrarAvisoFaturacao = isMesActual && hojeStr >= localDateStr(ultimaSemanaCompleta.inicio);
-  const emAtraso = mostrarAvisoFaturacao ? monthJobs.filter(function(j) {
-    if (j.paid) return false;
-    var cRef = clientes.find(function(cc) { return cc.id === j.client_id; });
-    if (cRef && cRef.ativo === false) return false;
-    const diffDays = Math.floor((now - ultimaSemanaCompleta.inicio) / (24 * 3600 * 1e3));
-    return diffDays >= 0;
-  }) : [];
   const pendingRows = monthJobs.filter(function(j) {
     if (valorPendenteDoJob(j) < 0.01) return false;
     var cRef2 = clientes.find(function(cc) { return cc.id === j.client_id; });
@@ -2292,86 +2356,23 @@ function Finance() {
     });
     return byC;
   })();
-  const monthsData = (function() {
-    const buckets = {};
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-      buckets[key] = { m: d.toLocaleDateString("pt-PT", { month: "short" }), fat: 0, fatSemIva: 0, rec: 0, custo: 0, mo: 0, refDate: new Date(d.getFullYear(), d.getMonth(), 15) };
-    }
-    last6Months.forEach(function(j) {
-      const key = j.date.slice(0, 7);
-      if (buckets[key]) {
-        const v = withIva(j.val || 0, j);
-        buckets[key].fat += v;
-        buckets[key].fatSemIva += (j.val || 0);
-        if (j.paid) buckets[key].rec += v;
-      }
-    });
-    // Compras de material ficam de fora: o custo do mes e o consumo (regra unica da app).
-    despesas6Months.forEach(function(d) {
-      if (d.is_stock) return;
-      const key = (d.data || "").slice(0, 7);
-      if (buckets[key]) buckets[key].custo += d.valor || 0;
-    });
-    var consumoMap6 = consumoMaterialPorMes(stockSaidas);
-    Object.keys(buckets).forEach(function(key) { buckets[key].custo += consumoMap6[key] || 0; });
-    Object.keys(buckets).forEach(function(key) {
-      var b = buckets[key];
-      var jobsDoMes = last6Months.filter(function(j) { return j.date.slice(0, 7) === key; });
-      b.mo = emps.filter(function(e) { return contaNoPeriodo(e, jobsDoMes); }).reduce(function(s, e) {
-        return s + calcCustoColaboradorMes(e, rhData, absData6Months, jobsDoMes, b.refDate, undefined, undefined, undefined, anulServ, tolCli).total;
-      }, 0);
-    });
-    return Object.keys(buckets).sort().map(function(k) {
-      var b = buckets[k];
-      return Object.assign({}, b, { margem: b.fatSemIva - b.custo - b.mo });
-    });
-  })();
-  const histFinByKey = {};
-  (histFin || []).forEach(function(h) { histFinByKey[h.ano + "-" + String(h.mes).padStart(2, "0")] = h; });
-  const serieLonga = (function() {
-    var consumoMapLonga = consumoMaterialPorMes(stockSaidas);
-    var arr = [];
+  // 48 meses pela conta unica; antes do que esta carregado so ha historico fechado a mao.
+  const serieLonga = React.useMemo(function() {
+    var arr = [], x = finX && Object.assign({}, finX, { pagamentos: pagMovimentos.length ? pagMovimentos : finX.pagamentos });
     for (var i = 47; i >= 0; i--) {
-      var d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      var key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
-      var mLabel = d.toLocaleDateString("pt-PT", { month: "short" });
-      var b = { key: key, mAno: mLabel + "/" + String(d.getFullYear()).slice(2), fatSemIva: 0, despTotal: 0, margem: 0, rec: null, temDados: false, live: false, refDate: new Date(d.getFullYear(), d.getMonth(), 15) };
-      var h = histFinByKey[key];
-      if (h) {
-        b.fatSemIva = parseFloat(h.faturado) || 0;
-        b.despTotal = parseFloat(h.despesas) || 0;
-        b.margem = b.fatSemIva - b.despTotal;
-        b.temDados = true;
-      } else {
-        b.live = true;
-        var jobsMes = last6Months.filter(function(j) { return j.date.slice(0, 7) === key; });
-        var fatS = 0, recS = 0;
-        jobsMes.forEach(function(j) { fatS += (j.val || 0); if (j.paid) recS += (j.val || 0); });
-        var custoMat = 0;
-        despesas6Months.forEach(function(dd) { if (!dd.is_stock && (dd.data || "").slice(0, 7) === key) custoMat += dd.valor || 0; });
-        custoMat += consumoMapLonga[key] || 0;
-        var moC = emps.filter(function(e) { return contaNoPeriodo(e, jobsMes); }).reduce(function(s, e) { return s + calcCustoColaboradorMes(e, rhData, absData6Months, jobsMes, b.refDate, undefined, undefined, undefined, anulServ, tolCli).total; }, 0);
-        b.fatSemIva = fatS;
-        b.despTotal = custoMat + moC;
-        b.rec = recS;
-        b.margem = fatS - b.despTotal;
-        b.temDados = (jobsMes.length > 0 || custoMat > 0);
-      }
-      arr.push(b);
+      var d = new Date(hojeReal.getFullYear(), hojeReal.getMonth() - i, 1), key = localDateStr(d).slice(0, 7);
+      var c = x ? finMesFechado(key, x) : null;
+      arr.push({ key: key, mAno: d.toLocaleDateString("pt-PT", { month: "short" }) + "/" + String(d.getFullYear()).slice(2), fatSemIva: c ? c.fatSemIva : 0, despTotal: c && c.operou ? c.custos : 0, margem: c && c.operou ? c.margem : 0, rec: c && c.operou && !c.historico ? c.recebidoSemIva : null, temDados: !!(c && c.operou), live: !!(c && !c.historico), mat: c ? c.material : 0, mo: c && c.operou ? c.mo : 0 });
     }
     return arr;
-  })();
+  }, [finX, pagMovimentos]);
   var mdView = serieLonga.slice(serieLonga.length - chartPer);
   var mdPrev = chartCmp ? serieLonga.slice(serieLonga.length - chartPer - 12, serieLonga.length - 12) : [];
   var mesesLiveView = {};
   mdView.forEach(function(mm) { if (mm.live) mesesLiveView[mm.key] = true; });
   var custosCatPer = {};
-  (despCatPer || []).forEach(function(dc) { var k = (dc.data || "").slice(0, 7); if (mesesLiveView[k]) { var cat = dc.categoria || "Outro"; custosCatPer[cat] = (custosCatPer[cat] || 0) + (dc.valor || 0); } });
-  const maxB = Math.max.apply(null, monthsData.map(function(m) {
-    return m.fat;
-  }).concat([1]));
+  (despCatPer || []).forEach(function(dc) { if (dc.is_stock) return; var k = (dc.data || "").slice(0, 7); if (mesesLiveView[k]) { var cat = dc.categoria || "Outro"; custosCatPer[cat] = (custosCatPer[cat] || 0) + (dc.valor || 0); } });
+  mdView.forEach(function(mm) { if (!mm.live) return; if (mm.mo) custosCatPer["M\xE3o de obra"] = (custosCatPer["M\xE3o de obra"] || 0) + mm.mo; if (mm.mat > 0) custosCatPer["Material gasto"] = (custosCatPer["Material gasto"] || 0) + mm.mat; });
   // ── Custo real por colaborador ──
   const diasUteisDoMes = (function() {
     var count = 0;
@@ -2470,7 +2471,7 @@ function Finance() {
   }
   const METit = { cash_flow: "\uD83D\uDCB0 Cash Flow", margem_lucro: "\uD83D\uDCC8 Margem de Lucro", faturacao: "\uD83E\uDDFE Factura\xE7\xE3o", outro: "\uD83C\uDFAF Outro" };
 
-  var custosColab = emps.filter(function(e) { return contaNoPeriodo(e, monthJobs); }).map(function(e) {
+  var custosColab = emps.filter(function(e) { return finPessoaConta(e, rhData, _ymVisto, monthJobs); }).map(function(e) {
     var inactivoNoMes = e.ativo === false;
     var c = custoColaborador(e);
     var jobsEmp = monthJobs.filter(function(j) { return (j.team || []).indexOf(e.id) !== -1; });
@@ -2503,15 +2504,13 @@ function Finance() {
     // ── CUSTO ATÉ HOJE e CUSTO/HORA — uma só fonte (calcCustoColaboradorMes → c.total). ──
     // Contrato: custo até hoje = projecção proporcional aos dias úteis decorridos; custo/hora = esse custo ÷ horas PAGAS (presença).
     // Recibo Verde: custo até hoje = dias realmente trabalhados até hoje × valor/dia; custo/hora = valor/dia ÷ horas/dia (taxa real do RV).
-    var hojeStrCC = localDateStr(now);
     var custoAteHoje, custoHora, custoHoraIndef = false;
     if (c.tipo === "Recibo Verde") {
       var valorDiaEmp = (rhEmp && parseFloat(rhEmp.valor_dia)) || 0;
-      var diasTrabAteHoje = rvDiasTrabalhados(e.id, hojeStrCC);
-      custoAteHoje = diasTrabAteHoje * valorDiaEmp;
+      custoAteHoje = Math.round(finCustoAteHoje(c, _propMesG) * 100) / 100;
       custoHora = horasDiaEmp > 0 ? valorDiaEmp / horasDiaEmp : 0;
     } else {
-      custoAteHoje = c.total * proporcaoMes;                             // custo projectado proporcional aos dias úteis já decorridos
+      custoAteHoje = Math.round(finCustoAteHoje(c, _propMesG) * 100) / 100;                             // custo projectado proporcional aos dias úteis já decorridos
       if (capacidadeHoras > 0) { custoHora = custoAteHoje / capacidadeHoras; }
       else { custoHora = null; custoHoraIndef = true; }                 // sem horas de presença ainda → não há custo/hora (não mostrar 0 falso)
     }
@@ -2576,128 +2575,20 @@ function Finance() {
   }
   async function carregarDadosAno(ano) {
     setLoadingAnual(true);
-    var inicioAtual = ano + "-01-01";
-    var fimAtual = ano + "-12-31";
-    var inicioAnterior = (ano - 1) + "-01-01";
-    var fimAnterior = (ano - 1) + "-12-31";
-    var res = await Promise.all([
-      db.list("servicos", "?select=date,val,iva_override,client_id&date=gte." + inicioAtual + "&date=lte." + fimAtual + "&status=eq.completed"),
-      db.list("servicos", "?select=date,val,iva_override,client_id&date=gte." + inicioAnterior + "&date=lte." + fimAnterior + "&status=eq.completed"),
-      db.list("despesas", "?select=data,valor,is_stock&data=gte." + inicioAtual + "&data=lte." + fimAtual),
-      db.list("despesas", "?select=data,valor,is_stock&data=gte." + inicioAnterior + "&data=lte." + fimAnterior),
-      db.list("historico_financeiro", "?select=*&ano=eq." + ano),
-      db.list("historico_financeiro", "?select=*&ano=eq." + (ano - 1)),
-      db.list("funcionarios", "?select=*"),
-      db.list("funcionarios_rh", "?select=*"),
-      db.list("ausencias", "?select=*&data_inicio=lte." + fimAtual + "&or=(data_fim.gte." + inicioAnterior + ",data_fim.is.null)"),
-      db.list("avaliacoes_mensais", "?select=funcionario_id,mes,nota_final"),
-      db.list("stock_movimentos", "?select=created_at,quantidade,valor_unitario,tipo&tipo=in.(saida,ajuste)&created_at=gte." + inicioAtual + "&created_at=lt." + (ano + 1) + "-01-01"),
-      db.list("stock_movimentos", "?select=created_at,quantidade,valor_unitario,tipo&tipo=in.(saida,ajuste)&created_at=gte." + inicioAnterior + "&created_at=lt." + ano + "-01-01")
-    ]);
-    var consumoMapAtual = consumoMaterialPorMes(res[10]);
-    var consumoMapAnterior = consumoMaterialPorMes(res[11]);
-    var funcs = res[6] || [];
-    var rhData = res[7] || [];
-    var absData = res[8] || [];
-    var avsMensaisAno = res[9] || [];
-    function custoMOMes(anoRef, mesIdx) {
-      var refDate = new Date(anoRef, mesIdx, 15);
-      var mesYMano = anoRef + "-" + String(mesIdx + 1).padStart(2, "0");
-      return funcs.filter(function(e) { return colabNoMes(e, rhData, mesYMano, true); }).reduce(function(s, e) {
-        // Inclui produtividade (via avaliação mensal) para a tendência bater com os cartões e a SS.
-        var dpAno = calcDadosProdColab(e, { avaliacoes: [], avaliacoesMensais: avsMensaisAno, svcDatas: {}, picagensArm: [], monthJobs: [], mesYM: mesYMano });
-        return s + calcCustoColaboradorMes(e, rhData, absData, [], refDate, {}, {}, dpAno).total;
-      }, 0);
-    }
-    function porMes(jobsAno) {
-      var buckets = {};
-      var bucketsSI = {};
-      for (var m = 0; m < 12; m++) { buckets[m] = 0; bucketsSI[m] = 0; }
-      var cMap = {};
-      clientes.forEach(function(cc) { cMap[cc.id] = cc; });
-      (jobsAno || []).forEach(function(j) {
-        var c = cMap[j.client_id];
-        var ivaT = j.iva_override || (c ? c.iva_type : "normal") || "normal";
-        var v = aplicaIva(j.val || 0, ivaT);
-        var mes = parseInt(j.date.slice(5, 7), 10) - 1;
-        buckets[mes] += v;
-        bucketsSI[mes] += (j.val || 0);
-      });
-      var acumulado = 0;
-      return Array.from({ length: 12 }, function(_, m) {
-        acumulado += buckets[m];
-        return { mes: m, valor: buckets[m], semIva: bucketsSI[m], acumulado: acumulado };
-      });
-    }
-    function despesasPorMes(despAno, anoRef, consumoMap) {
-      var buckets = {};
-      for (var m = 0; m < 12; m++) buckets[m] = 0;
-      (despAno || []).forEach(function(d) {
-        if (d.is_stock) return;   // compra de material e existencia, nao custo
-        var mes = parseInt((d.data || "").slice(5, 7), 10) - 1;
-        if (buckets[mes] !== undefined) buckets[mes] += (parseFloat(d.valor) || 0);
-      });
-      for (var m2 = 0; m2 < 12; m2++) {
-        var chaveMes = anoRef + "-" + String(m2 + 1).padStart(2, "0");
-        buckets[m2] += custoMOMes(anoRef, m2) + ((consumoMap && consumoMap[chaveMes]) || 0);
-      }
-      var acumulado = 0;
-      return Array.from({ length: 12 }, function(_, m) {
-        acumulado += buckets[m];
-        return { mes: m, valor: buckets[m], acumulado: acumulado };
-      });
-    }
-    function aplicarHistorico(porMesArr, despesasArr, historicoRows) {
-      var hist = {};
-      (historicoRows || []).forEach(function(h) { hist[h.mes - 1] = h; });
-      var novoFat = porMesArr.map(function(x) { return x.valor; });
-      var novoDesp = despesasArr.map(function(x) { return x.valor; });
+    var x = await finCarregar((ano - 1) + "-01", ano + "-12");
+    function doAno(a) {
+      var acF = 0, acD = 0, acM = 0, r = { fat: [], desp: [], margem: [] };
       for (var m = 0; m < 12; m++) {
-        if (hist[m]) {
-          novoFat[m] = parseFloat(hist[m].faturado) || 0;
-          if (parseFloat(hist[m].despesas) > 0) novoDesp[m] = parseFloat(hist[m].despesas);
-        }
+        var c = finMesFechado(a + "-" + String(m + 1).padStart(2, "0"), x), dp = c.operou ? c.custos : 0, mg = c.operou ? c.margem : 0;
+        acF += c.fatSemIva; acD += dp; acM += mg;
+        r.fat.push({ mes: m, valor: c.fatSemIva, acumulado: acF });
+        r.desp.push({ mes: m, valor: dp, acumulado: acD });
+        r.margem.push({ mes: m, fatSemIva: c.fatSemIva, desp: dp, margem: mg, operou: c.operou, acumulado: acM });
       }
-      var accF = 0, accD = 0;
-      var outFat = [], outDesp = [];
-      for (var m = 0; m < 12; m++) {
-        accF += novoFat[m];
-        accD += novoDesp[m];
-        outFat.push({ mes: m, valor: novoFat[m], acumulado: accF });
-        outDesp.push({ mes: m, valor: novoDesp[m], acumulado: accD });
-      }
-      return { fat: outFat, desp: outDesp };
+      return r;
     }
-    // Margem acumulada ("bolo"): só meses de operação real (faturaram ou têm histórico).
-    // Faturado SEM IVA para bater com o Geral; despesas já incluem mão de obra.
-    function construirMargem(fatArr, despArr, historicoRows) {
-      var hist = {};
-      (historicoRows || []).forEach(function(h) { hist[h.mes - 1] = h; });
-      var out = [];
-      var acc = 0;
-      for (var m = 0; m < 12; m++) {
-        var fs = fatArr[m].semIva;
-        var dp = despArr[m].valor;
-        var temHist = !!hist[m];
-        if (temHist) {
-          fs = parseFloat(hist[m].faturado) || 0;
-          if (parseFloat(hist[m].despesas) > 0) dp = parseFloat(hist[m].despesas);
-        }
-        var operou = temHist || fs > 0;
-        var marg = operou ? (fs - dp) : 0;
-        if (operou) acc += marg;
-        out.push({ mes: m, fatSemIva: fs, desp: dp, margem: marg, operou: operou, acumulado: acc });
-      }
-      return out;
-    }
-    var atualBase = porMes(res[0]);
-    var anteriorBase = porMes(res[1]);
-    var despAtualBase = despesasPorMes(res[2], ano, consumoMapAtual);
-    var despAnteriorBase = despesasPorMes(res[3], ano - 1, consumoMapAnterior);
-    var mergeAtual = aplicarHistorico(atualBase, despAtualBase, res[4]);
-    var mergeAnterior = aplicarHistorico(anteriorBase, despAnteriorBase, res[5]);
-    var margemAtual = construirMargem(atualBase, despAtualBase, res[4]);
-    setDadosAnuais({ atual: mergeAtual.fat, anterior: mergeAnterior.fat, despesasAtual: mergeAtual.desp, despesasAnterior: mergeAnterior.desp, margem: margemAtual, ano: ano });
+    var at = doAno(ano), an = doAno(ano - 1);
+    setDadosAnuais({ atual: at.fat, anterior: an.fat, despesasAtual: at.desp, despesasAnterior: an.desp, margem: at.margem, ano: ano });
     setLoadingAnual(false);
   }
   // Compras de material são EXISTÊNCIAS, não custo. O custo é o que se consome.
@@ -2737,11 +2628,11 @@ function Finance() {
       receita = jobs.reduce(function(s, j) { return s + (j.val || 0); }, 0);
     } else if (c.tipo_faturacao === "visita") {
       // MESMA regra da conta corrente/faturação: valor manual se existir, senão o valor por visita da ficha (nunca j.val a 0 "fantasma").
-      receita = jobs.reduce(function(s, j) { return s + (j.val_manual ? (parseFloat(j.val) || 0) : (parseFloat(c.valor_visita) || 0)); }, 0);
+      receita = jobs.reduce(function(s, j) { return s + finValorServico(j, c); }, 0);
     } else if (c.tipo_faturacao === "mensal") {
       // Avença distribuída pelas visitas do mês: conta só as visitas feitas, para bater com o custo.
       var totMesM = nVisitasMesGrupo(c, monthJobsAll);
-      receita = totMesM > 0 ? (avencaGrupo(c) * jobs.length / totMesM) : 0;
+      receita = !isMesActual ? avencaGrupo(c) : totMesM > 0 ? (avencaGrupo(c) * jobs.length / totMesM) : 0;
     } else {
       // Sem tipo definido: igual à faturação — valor manual, senão valor por visita da ficha, e só em último caso o j.val gravado.
       receita = jobs.reduce(function(s, j) { var vv = parseFloat(c.valor_visita) || 0; return s + (j.val_manual ? (parseFloat(j.val) || 0) : (vv > 0 ? vv : (parseFloat(j.val) || 0))); }, 0);
@@ -2779,7 +2670,7 @@ function Finance() {
       pph: parseFloat(c.price_per_hour) || 0, horasEstimadas: parseFloat(c.horas_estimadas_obra) || 0, semCusto: semCusto };
   }).filter(Boolean).sort(function(a, b) { return b.receita - a.receita; });
   var jobsJanelaLive = last6Months.filter(function(j) { return mesesLiveView[j.date.slice(0, 7)]; });
-  var despesasJanelaLive = (despCatPer || []).reduce(function(s, d) { return mesesLiveView[(d.data || "").slice(0, 7)] ? s + (parseFloat(d.valor) || 0) : s; }, 0);
+  var despesasJanelaLive = (despCatPer || []).reduce(function(s, d) { return !d.is_stock && mesesLiveView[(d.data || "").slice(0, 7)] ? s + (parseFloat(d.valor) || 0) : s; }, 0) + mdView.reduce(function(s, mm) { return mm.live ? s + mm.mat : s; }, 0);
   var totalHorasJanela = jobsJanelaLive.reduce(function(s, j) { if (clientesOrcamento[j.client_id]) return s; return s + horasReais(j.t1, j.t2) * ((j.team || []).length || 1); }, 0);
   var margensClientePer = clientes.map(function(c) {
     if (c.cliente_principal_id) return null;
@@ -2791,7 +2682,7 @@ function Finance() {
     if (isOrcamentoCliente) {
       receita = jobs.reduce(function(s, j) { return s + (j.val || 0); }, 0);
     } else if (c.tipo_faturacao === "visita") {
-      receita = jobs.reduce(function(s, j) { return s + (j.val_manual ? (parseFloat(j.val) || 0) : (parseFloat(c.valor_visita) || 0)); }, 0);
+      receita = jobs.reduce(function(s, j) { return s + finValorServico(j, c); }, 0);
     } else if (c.tipo_faturacao === "mensal") {
       // Meses fechados = avença inteira; mês em curso = avença × visitas feitas ÷ visitas do mês.
       var avG = avencaGrupo(c);
@@ -2846,7 +2737,7 @@ function Finance() {
           )
         : /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 3 } }, hojeReal.toLocaleDateString("pt-PT", { month: "long", year: "numeric" }))
     ),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" } }, ["geral", "graficos", "anual", "caixa", "colaboradores", "clientes", "faturacao", "estado", "relatorio_mensal"].map(function(t) {
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" } }, ["geral", "graficos", "anual", "colaboradores", "clientes", "faturacao", "estado", "relatorio_mensal"].map(function(t) {
       var labels = { geral: "Geral", graficos: "\uD83D\uDCCA Gr\xE1ficos", anual: "\uD83D\uDCC5 Anual", caixa: "\uD83D\uDCB0 Caixa", colaboradores: "Mão de Obra", clientes: "Margens por Cliente", faturacao: "📄 Faturação", estado: "\uD83C\uDFDB\uFE0F Estado", relatorio_mensal: "\uD83D\uDCC3 Relat\xF3rio Mensal" };
       return /* @__PURE__ */ React.createElement("button", { key: t, onClick: function() { setFinTab(t); }, style: { padding: "8px 16px", borderRadius: 8, border: "1.5px solid " + (finTab === t ? "#2E6DA4" : "#E2EBF4"), background: finTab === t ? "#EFF6FF" : "#fff", color: finTab === t ? "#2E6DA4" : "#64748B", fontSize: 13, fontWeight: 700, cursor: "pointer" } }, labels[t]);
     })),
@@ -2871,12 +2762,12 @@ function Finance() {
     /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 } },
       /* @__PURE__ */ React.createElement("div", { style: { background: "#F0FDF4", borderRadius: 10, padding: 14 } },
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#15803D", textTransform: "uppercase", marginBottom: 4 } }, "IVA que cobraste"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#16A34A" } }, fmt(ivaTrimestre.liquidado), "\u20AC"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#16A34A" } }, fmt(ivaTrimestre.liquidado)),
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas tuas facturas (liquidado)")
       ),
       /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", borderRadius: 10, padding: 14 } },
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#1E40AF", textTransform: "uppercase", marginBottom: 4 } }, "IVA que pagaste"),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#2E6DA4" } }, fmt(ivaTrimestre.dedutivel), "\u20AC"),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#2E6DA4" } }, fmt(ivaTrimestre.dedutivel)),
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, "nas compras/despesas (dedutível)")
       )
     ),
@@ -2889,7 +2780,7 @@ function Finance() {
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 2 } }, fmt(ivaTrimestre.liquidado), " cobrado \u2212 ", fmt(ivaTrimestre.dedutivel), " pago")
         ),
         /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right" } },
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: entregar ? "#EF4444" : "#16A34A" } }, fmt(Math.abs(aEntregar)), "\u20AC"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: entregar ? "#EF4444" : "#16A34A" } }, fmt(Math.abs(aEntregar))),
           entregar && aEntregar > 0 && /* @__PURE__ */ React.createElement("button", { onClick: function() { setIvaMostrarDivisao(!ivaMostrarDivisao); }, style: Object.assign({}, btnO, { fontSize: 11, padding: "4px 10px", marginTop: 6 }) }, ivaMostrarDivisao ? "Esconder divisão" : "Dividir por 3 meses")
         )
       );
@@ -2899,10 +2790,10 @@ function Finance() {
       /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10 } }, [1, 2, 3].map(function(n) {
         return /* @__PURE__ */ React.createElement("div", { key: n, style: { background: "#fff", border: "1px solid #E2EBF4", borderRadius: 8, padding: "10px 12px", textAlign: "center" } },
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginBottom: 3 } }, n + "ª prestação"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: "#1A3A5C" } }, fmt(ivaTrimestre.aEntregar / 3), "\u20AC")
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 18, fontWeight: 900, color: "#1A3A5C" } }, fmt(ivaTrimestre.aEntregar / 3))
         );
       })),
-      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 8 } }, "Total: ", fmt(ivaTrimestre.aEntregar), "\u20AC \u2014 estrat\xE9gia para aliviar o cash flow.")
+      /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 8 } }, "Total: ", fmt(ivaTrimestre.aEntregar), " em tr\xEAs partes iguais.")
     )
   ),
       (function() {
@@ -2982,9 +2873,6 @@ function Finance() {
           labels: mdView.map(function(m) { return m.mAno; }),
           datasets: (function() { var sel = [["fatSemIva", "Factura\xE7\xE3o", "#2E6DA4"], ["despTotal", "Despesas", "#EF4444"], ["margem", "Margem", "#16A34A"]].filter(function(m) { return chartMetricas.indexOf(m[0]) !== -1; }); var out = sel.map(function(m) { return { label: m[1], data: mdView.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], backgroundColor: m[2] + "22", tension: 0.3, fill: false, spanGaps: true }; }); if (mdPrev.length) sel.forEach(function(m) { out.push({ label: m[1] + " (ano anterior)", data: mdPrev.map(function(md) { return md.temDados ? md[m[0]].toFixed(2) : null; }), borderColor: m[2], borderDash: [5, 4], backgroundColor: "transparent", tension: 0.3, fill: false, pointRadius: 0, spanGaps: true }); }); return out; })()
         }, options: { plugins: { legend: { position: "bottom" } } } }),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 9, color: "#CBD5E1", marginTop: 8 } }, mdView.map(function(md) {
-          return md.mAno + ": fat=" + md.fatSemIva.toFixed(2) + " desp=" + md.despTotal.toFixed(2) + " margem=" + md.margem.toFixed(2);
-        }).join(" | "))
       ),
       /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
         /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Factura\xE7\xE3o vs Recebido \u2014 " + (chartPer === 24 ? "2 anos" : "\xFAltimos " + chartPer + " meses")),
@@ -3029,7 +2917,7 @@ function Finance() {
             /* @__PURE__ */ React.createElement("button", { onClick: function() { setVerComparacaoAnual(!verComparacaoAnual); }, style: Object.assign({}, btnO, { padding: "6px 12px", fontSize: 12, background: verComparacaoAnual ? "#EFF6FF" : "#fff" }) }, verComparacaoAnual ? "\u2713 " : "", "Comparar com ", anoSelecionado - 1)
           )
         ),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8" } }, "Baseado em servi\xE7os conclu\xEDdos, valores com IVA \u2014 despesas incluem custo de m\xE3o-de-obra")
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#94A3B8" } }, "Baseado em servi\xE7os conclu\xEDdos, aven\xE7as inclu\xEDdas, valores sem IVA \u2014 despesas incluem m\xE3o de obra, ger\xEAncia e material gasto")
       ),
       loadingAnual || !dadosAnuais ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#94A3B8" }) }, "A carregar...") :
       (function() {
@@ -3042,7 +2930,7 @@ function Finance() {
         var mesesNomes = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
         var melhorMes = d.atual.reduce(function(best, m) { return m.valor > best.valor ? m : best; }, d.atual[0]);
         // ---- Bolo de margem acumulada (só meses de operação) ----
-        var mg = margemComMesCorrente(d.margem, d.ano);
+        var mg = d.margem;
         var mgOper = mg.filter(function(x) { return x.operou; });
         var boloValor = mgOper.length ? mgOper[mgOper.length - 1].acumulado : 0;
         var boloFat = mgOper.reduce(function(s, x) { return s + x.fatSemIva; }, 0);
@@ -3168,7 +3056,7 @@ function Finance() {
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 30, fontWeight: 900, color: cor } }, mesesFolego >= 99 ? "99+" : mesesFolego.toFixed(1)),
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", fontWeight: 700 } }, "meses de f\xF4lego, ao ritmo actual de despesa")
             ),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 6 } }, "Baseado numa despesa m\xE9dia mensal de ", fmt(despesaMediaMensal), "\u20AC (\xFAltimos meses com dados completos, incluindo m\xE3o-de-obra)")
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", marginTop: 6 } }, "Baseado numa despesa m\xE9dia mensal de ", fmt(despesaMediaMensal), " (\xFAltimos meses com dados completos, incluindo m\xE3o-de-obra)")
           );
         })(),
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 14 } },
@@ -3223,7 +3111,7 @@ function Finance() {
               if (falta <= 0) return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#16A34A", fontWeight: 700, marginTop: 8 } }, "\u2713 Objectivo j\xE1 atingido!");
               if (fluxoLiquido <= 0) return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#EF4444", marginTop: 8 } }, "\u26A0 Ao ritmo actual (despesa acima da receita), este objectivo n\xE3o est\xE1 a ser alcan\xE7ado.");
               var mesesFalta = falta / fluxoLiquido;
-              return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 8 } }, "A este ritmo de poupan\xE7a (\u2248", fmt(fluxoLiquido), "\u20AC/m\xEAs), atinges em \u2248 ", mesesFalta.toFixed(1), " meses");
+              return /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 8 } }, "A este ritmo de poupan\xE7a (\u2248", fmt(fluxoLiquido), "/m\xEAs), atinges em \u2248 ", mesesFalta.toFixed(1), " meses");
             })(),
             meta.notas && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B", marginTop: 8, fontStyle: "italic" } }, meta.notas)
           );
@@ -3285,7 +3173,7 @@ function Finance() {
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 16 } },
           /* @__PURE__ */ React.createElement("div", null,
             /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.6)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Custo acumulado at\xE9 hoje" : "Custo do mês (fechado)"),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, fontWeight: 900, color: "#fff" } }, fmt(custosColab.reduce(function(s, c) { return s + c.custoAteHoje; }, 0)))
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 28, fontWeight: 900, color: "#fff" } }, fmt(contaMes.mo))
           ),
           /* @__PURE__ */ React.createElement("div", null,
             /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "rgba(255,255,255,0.5)", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, isMesActual ? "Proje\xE7\xE3o mês completo" : "Total do mês"),
@@ -3496,8 +3384,8 @@ function Finance() {
       margensPorCliente.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { textAlign: "center", padding: 40, color: "#94A3B8" }) }, "Sem servi\xE7os conclu\xEDdos este m\xEAs.") :
       /* @__PURE__ */ React.createElement("div", null,
         /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, marginBottom: 16 } }, [
-          { l: "Receita total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.receita;},0)) + "€", c: "#2E6DA4" },
-          { l: "Custo MO total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.custoMO;},0)) + "€", c: "#EF4444" },
+          { l: "Receita total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.receita;},0)), c: "#2E6DA4" },
+          { l: "Custo MO total", v: fmt(margensPorCliente.reduce(function(s,c){return s+c.custoMO;},0)), c: "#EF4444" },
           { l: "Margem média", v: margensPorCliente.length > 0 ? Math.round(margensPorCliente.reduce(function(s,c){return s+c.margemPct;},0)/margensPorCliente.length) + "%" : "—", c: "#16A34A" }
         ].map(function(k) {
           return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { padding: 14, marginBottom: 0 }) },
@@ -3517,10 +3405,10 @@ function Finance() {
             ),
             /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr 1fr", gap: 8 } },
               [
-                { l: "Receita", v: fmt(c.receita) + "€", c: "#2E6DA4" },
-                { l: "Custo MO", v: fmt(c.custoMO) + "€", c: "#EF4444" },
-                { l: "Custos Op.", v: fmt(c.custosOp) + "€", c: "#F59E0B" },
-                { l: "Margem", v: fmt(c.margem) + "€", c: corMargem },
+                { l: "Receita", v: fmt(c.receita), c: "#2E6DA4" },
+                { l: "Custo MO", v: fmt(c.custoMO), c: "#EF4444" },
+                { l: "Custos Op.", v: fmt(c.custosOp), c: "#F59E0B" },
+                { l: "Margem", v: fmt(c.margem), c: corMargem },
                 { l: "Serviços", v: c.jobs, c: "#64748B" }
               ].map(function(k) {
                 return /* @__PURE__ */ React.createElement("div", { key: k.l, style: { background: "#F8FAFC", borderRadius: 6, padding: "6px 8px", textAlign: "center" } },
@@ -3613,10 +3501,10 @@ function Finance() {
             var horas = jobs.reduce(function(s, j) { return s + horasReais(j.t1, j.t2) * ((j.team || []).length || 1); }, 0);
             var calc = calcValorFaturacao(c, jobs, horas);
             var iva = c.iva_type === "autoliquida\xE7\xE3o" ? "Autoliquidação" : "23%";
-            lines.push(c.name + " \u2014 " + fmt(calc.valor) + "\u20AC s/IVA (" + iva + ")");
+            lines.push(c.name + " \u2014 " + fmt(calc.valor) + " s/IVA (" + iva + ")");
           });
           lines.push("");
-          lines.push("Faturado: " + fmt(fatMesData.faturado) + "\u20AC | Pago: " + fmt(fatMesData.pago) + "\u20AC | Por pagar: " + fmt(fatMesData.porPagar) + "\u20AC | Projecção: " + fmt(fatMesData.projecao));
+          lines.push("Faturado: " + fmt(fatMesData.faturado) + " | Pago: " + fmt(fatMesData.pago) + " | Por pagar: " + fmt(fatMesData.porPagar) + " | Projecção: " + fmt(fatMesData.projecao));
           navigator.clipboard.writeText(lines.join("\n")).then(function() { alert("Resumo copiado!"); });
         }, style: Object.assign({}, btnO, { fontSize: 12 }) }, "\uD83D\uDCCB Exportar resumo")
       ),
@@ -3693,59 +3581,25 @@ function Finance() {
     ),
 
     finTab === "geral" && /* @__PURE__ */ React.createElement("div", null,
-    mostrarAvisoFaturacao && /* @__PURE__ */ React.createElement("div", { style: { background: "#EFF6FF", border: "1.5px solid #2E6DA4", borderRadius: 10, padding: "14px 16px", marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 } },
-      /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12 } },
-        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 26 } }, "\uD83E\uDDFE"),
-        /* @__PURE__ */ React.createElement("div", null,
-          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "Chegou a semana de facturar!"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "\xDAltima semana completa de ", now.toLocaleDateString("pt-PT", { month: "long" }), " \u2014 vai ao separador Factura\xE7\xE3o para veres o resumo de todos os clientes.")
-        )
-      ),
-      /* @__PURE__ */ React.createElement("button", { onClick: function() { setFinTab("faturacao"); }, style: btnG }, "Ver Factura\xE7\xE3o")
-    ),
-    emAtraso.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Clientes com pagamentos em atraso"),
-    emAtraso.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 16 } }, (function() {
-    var byClientAtraso = {};
-    emAtraso.forEach(function(j) {
-      if (!byClientAtraso[j.client_id]) byClientAtraso[j.client_id] = { cn: j.cn, valor: 0, maxDias: 0, count: 0 };
-      var diffDays = Math.floor((now - ultimaSemanaCompleta.inicio) / (24 * 3600 * 1e3));
-      byClientAtraso[j.client_id].valor += withIva(j.val || 0, j);
-      byClientAtraso[j.client_id].count++;
-      if (diffDays > byClientAtraso[j.client_id].maxDias) byClientAtraso[j.client_id].maxDias = diffDays;
-    });
-    return /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))", gap: 10 } }, Object.values(byClientAtraso).sort(function(a, b) { return b.maxDias - a.maxDias; }).map(function(c, i) {
-      const diffDays = c.maxDias;
-      const cor = diffDays >= 30 ? "#DC2626" : diffDays >= 15 ? "#F97316" : "#F59E0B";
-      const bg = diffDays >= 30 ? "#FEE2E2" : diffDays >= 15 ? "#FFF7ED" : "#FEF3C7";
-      const rotulo = diffDays >= 30 ? "considerar rescis\xE3o" : diffDays >= 15 ? "suspender servi\xE7o" : "enviar follow-up";
-      return /* @__PURE__ */ React.createElement("div", { key: i, style: { background: bg, border: "1.5px solid " + cor, borderRadius: 10, padding: "10px 12px" } },
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 } },
-          /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 13, color: cor, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 } }, c.cn),
-          /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, fontWeight: 800, color: "#fff", background: cor, borderRadius: 5, padding: "1px 6px", flexShrink: 0, marginLeft: 6 } }, diffDays, "d")
-        ),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 16, fontWeight: 800, color: "#1A3A5C" } }, fmt(c.valor)),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", marginTop: 2 } }, c.count, " servi\xE7o", c.count !== 1 ? "s" : "", " \u2014 \u26A0 ", rotulo)
-      );
-    }));
-  })()), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Receitas (realizado at\xE9 hoje)"), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 12, marginBottom: 10 } }, [
+    /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Receitas (realizado at\xE9 hoje)"), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 12, marginBottom: 10 } }, [
     { l: "Faturado s/IVA", v: fmt(fatSemIva), c: "#2E6DA4" },
     { l: "Faturado c/IVA", v: fmt(fatComIva), c: "#0F766E" },
     { l: "Recebido", v: fmt(recebido), s: fatComIva > 0 ? Math.round(recebido / fatComIva * 100) + "%" : "0%", c: "#16A34A" },
-    { l: "Em d\xEDvida (este m\xEAs)", v: fmt(divida), c: "#DC2626" },
-    { l: "Em d\xEDvida (vencido)", v: fmt(dividaTotalAcumulada), c: "#991B1B" }
+    { l: "Falta receber deste m\xEAs", v: fmt(divida), c: "#DC2626" },
+    { l: "Em atraso (meses anteriores)", v: fmt(dividaTotalAcumulada), c: "#991B1B" }
   ].map(function(k) {
     return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v), k.s && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8", marginTop: 4 } }, k.s));
   })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#7C3AED", background: "#F5F3FF", border: "1px solid #E9D5FF", borderRadius: 8, padding: "9px 12px", marginBottom: 20, fontWeight: 600 } }, "📅 Agendado por fazer este m\xEAs: ", fmt(previsaoReceitaSemIva), " — previs\xE3o, ainda n\xE3o realizado (n\xE3o entra na margem)"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 } }, "Custos"), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 20 } }, [
-    { l: "Total custos", v: fmt(totalCustos), c: "#EF4444" },
-    { l: "Combust\xEDvel", v: fmt(custosCat["Combust\xEDvel"] || 0), c: "#F97316" },
-    { l: "IVA dedut\xEDvel", v: fmt(totalIVADedutivel), c: "#16A34A" },
-    { l: "Por pagar", v: fmt(custosPorPagar), c: "#F59E0B" }
+    { l: "Total de custos", v: fmt(contaMes.custos), c: "#EF4444", s: fatSemIva > 0 ? Math.round(contaMes.custos / fatSemIva * 100) + "% do faturado" : "" },
+    { l: "M\xE3o de obra", v: fmt(contaMes.mo), c: "#7C3AED", s: "equipa " + fmt(contaMes.equipa) + " + ger\xEAncia " + fmt(contaMes.gerencia) },
+    { l: "Despesas", v: fmt(contaMes.despesas), c: "#F97316", s: custosCat["Combust\xEDvel"] ? "combust\xEDvel " + fmt(custosCat["Combust\xEDvel"]) : "" },
+    { l: "Material gasto", v: fmt(contaMes.material), c: "#0F766E", s: "sa\xEDdas do stock" }
   ].map(function(k) {
-    return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v));
-  })), /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20, background: margemBruta >= 0 ? "#F0FDF4" : "#FEF2F2", border: "2px solid " + (margemBruta >= 0 ? "#16A34A" : "#EF4444") }) }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 4 } }, "Margem Bruta do M\xEAs"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, fmt(margemBruta)), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 2 } }, "Receitas at\xE9 hoje (", fmt(fatSemIva), ") \u2212 Despesas (", fmt(totalCustos), ") \u2212 M\xE3o de Obra at\xE9 hoje (", fmt(totalCustoMaoObraGeral), ")")), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 48, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, margemPct, "%"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, "margem")))), (function() {
+    return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 14, borderTop: "3px solid " + k.c }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 900, color: k.c } }, k.v), k.s && React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginTop: 4 } }, k.s));
+  })), /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, padding: 20, background: margemBruta >= 0 ? "#F0FDF4" : "#FEF2F2", border: "2px solid " + (margemBruta >= 0 ? "#16A34A" : "#EF4444") }) }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, fontWeight: 700, color: "#64748B", textTransform: "uppercase", marginBottom: 4 } }, "Margem do m\xEAs"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 32, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, fmt(margemBruta)), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, color: "#64748B", marginTop: 2 } }, "Faturado sem IVA (", fmt(fatSemIva), ") \u2212 Total de custos (", fmt(contaMes.custos), ")", isMesActual ? ", at\xE9 hoje" : "")), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center" } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 48, fontWeight: 900, color: margemBruta >= 0 ? "#16A34A" : "#EF4444" } }, margemPct, "%"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, "margem")))), (function() {
     if (!dadosAnuais || dadosAnuais.ano !== boloAno || !dadosAnuais.margem) return null;
     var anoCorr = now.getFullYear();
-    var mg = margemComMesCorrente(dadosAnuais.margem, dadosAnuais.ano);
+    var mg = dadosAnuais.margem;
     var mo = mg.filter(function(x) { return x.operou; });
     var bv = mo.length ? mo[mo.length - 1].acumulado : 0;
     var bf = mo.reduce(function(s, x) { return s + x.fatSemIva; }, 0);
@@ -3768,16 +3622,7 @@ function Finance() {
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: pos ? "#16A34A" : "#EF4444", background: pos ? "#DCFCE7" : "#FEE2E2", borderRadius: 8, padding: "3px 9px" } }, (pos ? "+" : "") + bp + "%")
       ) : null
     );
-  })(), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: 20, marginBottom: 20 } }, /* @__PURE__ */ React.createElement("div", { style: card }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 16 } }, "Fatura\xE7\xE3o vs Recebido \u2014 6 meses"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "flex-end", height: 140 } }, monthsData.map(function(m, i) {
-    const fH = Math.round(m.fat / maxB * 120);
-    const rH = Math.round(m.rec / maxB * 120);
-    return /* @__PURE__ */ React.createElement("div", { key: i, style: { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 2, alignItems: "flex-end", height: 120 } }, /* @__PURE__ */ React.createElement("div", { style: { width: 14, height: Math.max(2, fH), background: "#2E6DA4", borderRadius: "3px 3px 0 0" } }), /* @__PURE__ */ React.createElement("div", { style: { width: 14, height: Math.max(2, rH), background: "#38B6D8", borderRadius: "3px 3px 0 0" } })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#64748B", fontWeight: 600 } }, m.m));
-  })), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 16, marginTop: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 5 } }, /* @__PURE__ */ React.createElement("div", { style: { width: 10, height: 10, background: "#2E6DA4", borderRadius: 2 } }), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#64748B" } }, "Faturado")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 5 } }, /* @__PURE__ */ React.createElement("div", { style: { width: 10, height: 10, background: "#38B6D8", borderRadius: 2 } }), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, color: "#64748B" } }, "Recebido")))), /* @__PURE__ */ React.createElement("div", { style: card }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 14 } }, "Custos por categoria"), Object.keys(custosCat).length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", color: "#94A3B8", padding: 20, fontSize: 12 } }, "Sem custos registados este m\xEAs.") : Object.keys(custosCat).sort(function(a, b) {
-    return custosCat[b] - custosCat[a];
-  }).map(function(cat) {
-    const pct = totalCustos > 0 ? Math.round(custosCat[cat] / totalCustos * 100) : 0;
-    return /* @__PURE__ */ React.createElement("div", { key: cat, style: { marginBottom: 10 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 } }, /* @__PURE__ */ React.createElement("span", { style: { color: "#334155", fontWeight: 600 } }, cat), /* @__PURE__ */ React.createElement("span", { style: { color: "#64748B" } }, fmt(custosCat[cat]), "\u20AC (", pct, "%)")), /* @__PURE__ */ React.createElement("div", { style: { height: 6, background: "#F1F5F9", borderRadius: 3 } }, /* @__PURE__ */ React.createElement("div", { style: { height: 6, width: pct + "%", background: "#EF4444", borderRadius: 3 } })));
-  })))), contaCorrenteAberta && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 600, padding: 20 }, onClick: function() { setContaCorrenteAberta(false); } },
+  })()), contaCorrenteAberta && /* @__PURE__ */ React.createElement("div", { style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 600, padding: 20 }, onClick: function() { setContaCorrenteAberta(false); } },
             /* @__PURE__ */ React.createElement("div", { style: { background: "#fff", borderRadius: 16, padding: 24, maxWidth: 620, width: "100%", maxHeight: "85vh", overflowY: "auto" }, onClick: function(e) { e.stopPropagation(); } },
               /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 } },
                 /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 16, color: "#1A3A5C" } }, "\uD83D\uDCCB Conta Corrente \u2014 ", contaCorrenteNome, contaCorrenteModo === "leitura" && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, fontWeight: 700, color: "#2E6DA4", background: "#EFF6FF", borderRadius: 6, padding: "2px 8px", marginLeft: 8 } }, "modo leitura")),
@@ -3810,7 +3655,7 @@ function Finance() {
                       /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: estado === "Paga" ? "#15803D" : "#7C3AED", fontWeight: 800, textTransform: "uppercase", marginBottom: 4 } }, (temValorAjustado(cid, mes) ? "\uD83D\uDCC5 Aven\xE7a + extra \u2014 " : "\uD83D\uDCC5 Aven\xE7a \u2014 "), new Date(mes + "-01T12:00:00").toLocaleDateString("pt-PT", { month: "long", year: "numeric" })),
                       /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: estado === "Paga" ? 0 : 12 } },
                         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalAvenca)),
-                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 800, color: estado === "Paga" ? "#16A34A" : estado === "Parcial" ? "#F59E0B" : "#DC2626", background: estado === "Paga" ? "#DCFCE7" : estado === "Parcial" ? "#FFFBEB" : "#FEF2F2", borderRadius: 8, padding: "4px 12px" } }, estado, estado === "Parcial" ? " (" + fmt(pagoAvenca) + "\u20AC)" : "")
+                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 800, color: estado === "Paga" ? "#16A34A" : estado === "Parcial" ? "#F59E0B" : "#DC2626", background: estado === "Paga" ? "#DCFCE7" : estado === "Parcial" ? "#FFFBEB" : "#FEF2F2", borderRadius: 8, padding: "4px 12px" } }, estado, estado === "Parcial" ? " (" + fmt(pagoAvenca) + ")" : "")
                       ),
                       renderPagamentoBloco(cid, mes, totalAvenca, pagoAvenca)
                     );
@@ -3929,7 +3774,7 @@ function Finance() {
                       /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 8 } }, visitas.length, " visita", visitas.length !== 1 ? "s" : "", temValorAjustado(cid, mes) ? " (inclui valor ajustado)" : " \xD7 " + fmt(valorVisita), c && c.iva_type === "autoliquida\xE7\xE3o" ? " (autoliq.)" : " +IVA"),
                       /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: estado === "Pago" ? 0 : 12 } },
                         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalMes)),
-                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 800, color: estado === "Pago" ? "#16A34A" : estado === "Parcial" ? "#F59E0B" : "#DC2626", background: estado === "Pago" ? "#DCFCE7" : estado === "Parcial" ? "#FFFBEB" : "#FEF2F2", borderRadius: 8, padding: "4px 12px" } }, estado, estado === "Parcial" ? " (" + fmt(pagoMes) + "\u20AC)" : "")
+                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 800, color: estado === "Pago" ? "#16A34A" : estado === "Parcial" ? "#F59E0B" : "#DC2626", background: estado === "Pago" ? "#DCFCE7" : estado === "Parcial" ? "#FFFBEB" : "#FEF2F2", borderRadius: 8, padding: "4px 12px" } }, estado, estado === "Parcial" ? " (" + fmt(pagoMes) + ")" : "")
                       ),
                       renderPagamentoBloco(cid, mes, totalMes, pagoMes)
                     );
@@ -3946,7 +3791,7 @@ function Finance() {
                       /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#334155" } }, new Date(j.date + "T12:00:00").toLocaleDateString("pt-PT", { day: "2-digit", month: "short", year: "numeric" }), /* @__PURE__ */ React.createElement("span", { style: { color: "#94A3B8", marginLeft: 8 } }, j.svc)),
                       /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, alignItems: "center" } },
                         /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 700, fontSize: 13 } }, fmt(vTotal)),
-                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, fontWeight: 800, color: j.paid ? "#16A34A" : vPagoParcial > 0 ? "#F59E0B" : "#DC2626", background: j.paid ? "#F0FDF4" : vPagoParcial > 0 ? "#FFFBEB" : "#FEF2F2", borderRadius: 6, padding: "2px 8px" } }, j.paid ? "Pago" : vPagoParcial > 0 ? "Parcial (" + fmt(vPagoParcial) + "\u20AC)" : "Pendente")
+                        /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, fontWeight: 800, color: j.paid ? "#16A34A" : vPagoParcial > 0 ? "#F59E0B" : "#DC2626", background: j.paid ? "#F0FDF4" : vPagoParcial > 0 ? "#FFFBEB" : "#FEF2F2", borderRadius: 6, padding: "2px 8px" } }, j.paid ? "Pago" : vPagoParcial > 0 ? "Parcial (" + fmt(vPagoParcial) + ")" : "Pendente")
                       )
                     ),
                     vPendente > 0.005 && !j.paid && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } },
@@ -7759,7 +7604,7 @@ function Clients(props) {
         ),
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 } },
           temNotaNova ? /* @__PURE__ */ React.createElement("span", { style: { background: "#FEF3C7", color: "#92400E", borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700 } }, "\uD83D\uDD14 Nota nova") : /* @__PURE__ */ React.createElement("span", { style: { background: freqCor + "20", color: freqCor, borderRadius: 6, padding: "2px 8px", fontSize: 11, fontWeight: 700 } }, c.freq || "\u2014"),
-          rec > 0 && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: "#16A34A" } }, fmt(rec), "\u20AC/sem")
+          rec > 0 && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: "#16A34A" } }, fmt(rec), "/sem")
         )
       );
     })));
@@ -10007,7 +9852,7 @@ function StockAnalise(props) {
       return React.createElement("div", { key: c.nome, style: { marginBottom: 14 } },
         React.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 } },
           React.createElement("span", { style: { fontSize: 13, fontWeight: 600, color: "#1A3A5C" } }, c.nome),
-          React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C" } }, fmt(c.custo), "\u20AC")
+          React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C" } }, fmt(c.custo), "")
         ),
         React.createElement("div", { style: { height: 12, background: "#F1F5F9", borderRadius: 6, overflow: "hidden" } },
           React.createElement("div", { style: { width: (maxC > 0 ? Math.max(3, c.custo / maxC * 100) : 0) + "%", height: "100%", background: CORES[i % CORES.length], borderRadius: 6 } })
@@ -10074,7 +9919,7 @@ function StockAnalise(props) {
     if (serie.length === 0 || !serie.some(function(v) { return v > 0; })) return React.createElement("div", { style: { textAlign: "center", padding: 30, color: "#94A3B8", fontSize: 13 } }, "Sem dados de consumo ainda.");
     return React.createElement("div", null,
       React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 10, marginBottom: 14, flexWrap: "wrap" } },
-        React.createElement("span", { style: { fontSize: 26, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalMesAtual), "\u20AC"),
+        React.createElement("span", { style: { fontSize: 26, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalMesAtual), ""),
         React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: tend.cor } }, tend.txt),
         React.createElement("span", { style: { fontSize: 11, color: "#94A3B8" } }, "este m\xEAs")
       ),
@@ -10116,7 +9961,7 @@ function StockAnalise(props) {
             React.createElement("span", { style: { fontSize: 18 } }, "\u26A0"),
             React.createElement("div", { style: { flex: 1 } },
               React.createElement("div", { style: { fontSize: 13, fontWeight: 600, color: "#1A3A5C" } }, c.nome),
-              React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, fmt(c.atual), "\u20AC este m\xEAs \xB7 m\xE9dia habitual ", fmt(c.media), "\u20AC")
+              React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, fmt(c.atual), " este m\xEAs \xB7 m\xE9dia habitual ", fmt(c.media), "")
             ),
             React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: "#DC2626" } }, "+", c.pct, "%")
           );
@@ -12918,7 +12763,7 @@ function Stock(props) {
           return /* @__PURE__ */ React.createElement("div", { key: p.id, style: { display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid #F1F5F9", flexWrap: "wrap", opacity: inativo ? 0.5 : 1 } },
             /* @__PURE__ */ React.createElement("div", { style: { flex: 1, minWidth: 140 } },
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 600, color: "#1A3A5C" } }, p.nome, inativo ? /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", marginLeft: 6, fontWeight: 400 } }, "(descontinuado)") : (linha && (parseFloat(linha.qtd) || 0) > 0 && pedeConteudo ? /* @__PURE__ */ React.createElement("span", { style: { color: "#16A34A", fontWeight: 700, marginLeft: 6, fontSize: 11 } }, "\u2192 ", (parseFloat(linha.qtd) * conteudo), " ", p.unidade_consumo) : null)),
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8" } }, "Stock: ", p.quantidade, " ", p.unidade_consumo || p.unidade, ultimo != null ? " \xB7 \xFAltima compra: " + fmt(ultimo) + "\u20AC/" + (p.unidade_consumo || p.unidade) : ""),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8" } }, "Stock: ", p.quantidade, " ", p.unidade_consumo || p.unidade, ultimo != null ? " \xB7 \xFAltima compra: " + fmt(ultimo) + "/" + (p.unidade_consumo || p.unidade) : ""),
               /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginTop: 3 } },
                 !inativo && (entradaEditaPrecoId === p.id ?
                   /* @__PURE__ */ React.createElement("span", { style: { display: "flex", gap: 4, alignItems: "center" } },
@@ -12939,7 +12784,7 @@ function Stock(props) {
       entradaForn && /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { padding: 18, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }) },
         /* @__PURE__ */ React.createElement("div", null,
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "Total das linhas (sem IVA)"),
-          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalEntrada), "\u20AC"),
+          /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: "#1A3A5C" } }, fmt(totalEntrada), ""),
           /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8" } }, "Confere com o total da factura em papel antes de validar.")
         ),
         /* @__PURE__ */ React.createElement("button", { onClick: function() { processarEntrada(); }, disabled: entradaSaving, style: Object.assign({}, btn, { padding: "12px 24px", fontSize: 14, opacity: entradaSaving ? 0.6 : 1 }) }, entradaSaving ? "A registar..." : "\u2713 Validar e dar entrada")
@@ -13046,11 +12891,11 @@ function Stock(props) {
       }
       function exportarHistPDF() {
         var linhas = lista.map(function(c) {
-          var prods = Object.keys(c.produtos).map(function(k) { return k + ": " + c.produtos[k].q + " (" + fmt(c.produtos[k].v) + "\u20AC)"; }).join(", ");
-          return "<tr><td style='font-weight:600;padding:6px 10px'>" + c.nome + "</td><td style='padding:6px 10px'>" + prods + "</td><td style='text-align:right;padding:6px 10px;font-weight:700'>" + fmt(c.custo) + "\u20AC</td></tr>";
+          var prods = Object.keys(c.produtos).map(function(k) { return k + ": " + c.produtos[k].q + " (" + fmt(c.produtos[k].v) + ")"; }).join(", ");
+          return "<tr><td style='font-weight:600;padding:6px 10px'>" + c.nome + "</td><td style='padding:6px 10px'>" + prods + "</td><td style='text-align:right;padding:6px 10px;font-weight:700'>" + fmt(c.custo) + "</td></tr>";
         }).join("");
         var win = window.open("", "_blank");
-        win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Consumo por Colaborador</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:24px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:6px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Consumo de material por colaborador \u2014 " + labelMes + " \u2014 Total: " + fmt(totalMes) + "\u20AC</h2><table><thead><tr><th>Colaborador</th><th>Produtos</th><th style='text-align:right'>Custo</th></tr></thead><tbody>" + linhas + "</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>");
+        win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Consumo por Colaborador</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:24px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:6px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Consumo de material por colaborador \u2014 " + labelMes + " \u2014 Total: " + fmt(totalMes) + "</h2><table><thead><tr><th>Colaborador</th><th>Produtos</th><th style='text-align:right'>Custo</th></tr></thead><tbody>" + linhas + "</tbody></table><script>window.onload=function(){window.print();}<\/script></body></html>");
         win.document.close();
       }
       return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
@@ -13063,7 +12908,7 @@ function Stock(props) {
             lista.length > 0 && /* @__PURE__ */ React.createElement("button", { onClick: exportarHistPDF, style: Object.assign({}, btnO, { padding: "4px 12px", fontSize: 11, marginLeft: 4 }) }, "\uD83D\uDCC4 PDF")
           )
         ),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 14 } }, "S\xF3 pedidos aprovados que sa\xEDram do armaz\xE9m. Total do m\xEAs: ", /* @__PURE__ */ React.createElement("strong", null, fmt(totalMes), "\u20AC")),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", marginBottom: 14 } }, "S\xF3 pedidos aprovados que sa\xEDram do armaz\xE9m. Total do m\xEAs: ", /* @__PURE__ */ React.createElement("strong", null, fmt(totalMes), "")),
         lista.length === 0 ? /* @__PURE__ */ React.createElement("div", { style: { textAlign: "center", padding: 20, color: "#94A3B8", fontSize: 13 } }, "Sem consumo registado neste m\xEAs.") :
         lista.map(function(c) {
           var pct = totalMes > 0 ? Math.round(c.custo / totalMes * 100) : 0;
@@ -13072,12 +12917,12 @@ function Stock(props) {
           return /* @__PURE__ */ React.createElement("div", { key: c.nome, style: { borderBottom: "1px solid #F1F5F9", padding: "10px 0" } },
             /* @__PURE__ */ React.createElement("div", { onClick: function() { setColabExpandido(aberto ? null : c.nome); }, style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5, cursor: "pointer" } },
               /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 700, color: "#1A3A5C" } }, aberto ? "\u25BE " : "\u25B8 ", c.nome),
-              /* @__PURE__ */ React.createElement("span", { style: { fontSize: 14, fontWeight: 900, color: "#DC2626" } }, fmt(c.custo), "\u20AC")
+              /* @__PURE__ */ React.createElement("span", { style: { fontSize: 14, fontWeight: 900, color: "#DC2626" } }, fmt(c.custo), "")
             ),
             /* @__PURE__ */ React.createElement("div", { style: { background: "#F1F5F9", borderRadius: 4, height: 6, marginBottom: 6 } },
               /* @__PURE__ */ React.createElement("div", { style: { width: pct + "%", height: "100%", background: "#2E6DA4", borderRadius: 4 } })
             ),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, prods.map(function(x) { return x.nome + " (" + x.q + " \u2014 " + fmt(x.v) + "\u20AC)"; }).join(" \u00B7 ")),
+            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B" } }, prods.map(function(x) { return x.nome + " (" + x.q + " \u2014 " + fmt(x.v) + ")"; }).join(" \u00B7 ")),
             aberto && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 10, background: "#F8FAFC", borderRadius: 8, padding: "8px 10px" } },
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, fontWeight: 700, color: "#94A3B8", textTransform: "uppercase", marginBottom: 6 } }, "Movimentos individuais"),
               c.movs.slice().sort(function(a, b) { return new Date(b.created_at) - new Date(a.created_at); }).map(function(m) {
@@ -13087,7 +12932,7 @@ function Stock(props) {
                     /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", marginLeft: 6 } }, new Date(m.created_at).toLocaleDateString("pt-PT", { day: "2-digit", month: "short" }))
                   ),
                   /* @__PURE__ */ React.createElement("span", { style: { display: "flex", alignItems: "center", gap: 10, whiteSpace: "nowrap" } },
-                    /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#DC2626" } }, "\u2212", (parseFloat(m.quantidade) || 0), " \xB7 ", fmt((parseFloat(m.quantidade) || 0) * (parseFloat(m.valor_unitario) || 0)), "\u20AC"),
+                    /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#DC2626" } }, "\u2212", (parseFloat(m.quantidade) || 0), " \xB7 ", fmt((parseFloat(m.quantidade) || 0) * (parseFloat(m.valor_unitario) || 0)), ""),
                     /* @__PURE__ */ React.createElement("button", { onClick: function() { apagarMovimentoStock(m); }, style: { background: "none", border: "none", color: "#CBD5E1", cursor: "pointer", fontSize: 14, padding: 0 }, title: "Apagar e repor stock" }, "\u2715")
                   )
                 );
@@ -13113,10 +12958,10 @@ function Stock(props) {
       var labelMesP = new Date(histMes + "-01T12:00:00").toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
       function exportarProdPDF() {
         var linhas = listaP.map(function(p) {
-          return "<tr><td style='font-weight:600;padding:6px 10px'>" + p.nome + "</td><td style='padding:6px 10px'>" + (Math.round(p.q * 100) / 100) + " " + (p.unidade || "") + "</td><td style='text-align:right;padding:6px 10px;font-weight:700'>" + fmt(p.v) + "\u20AC</td></tr>";
+          return "<tr><td style='font-weight:600;padding:6px 10px'>" + p.nome + "</td><td style='padding:6px 10px'>" + (Math.round(p.q * 100) / 100) + " " + (p.unidade || "") + "</td><td style='text-align:right;padding:6px 10px;font-weight:700'>" + fmt(p.v) + "</td></tr>";
         }).join("");
         var win = window.open("", "_blank");
-        win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Consumo por Produto</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:24px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:6px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}tfoot td{font-weight:800;padding:10px;border-top:2px solid #1A3A5C}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Consumo de material por produto \u2014 " + labelMesP + "</h2><table><thead><tr><th>Produto</th><th>Quantidade</th><th style='text-align:right'>Custo</th></tr></thead><tbody>" + linhas + "</tbody><tfoot><tr><td>Total</td><td></td><td style='text-align:right'>" + fmt(totalMesP) + "\u20AC</td></tr></tfoot></table><script>window.onload=function(){window.print();}<\/script></body></html>");
+        win.document.write("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Consumo por Produto</title><style>body{font-family:Arial,sans-serif;padding:30px;color:#1A3A5C}h1{margin-bottom:2px}h2{color:#64748B;font-weight:normal;margin-top:0;margin-bottom:24px}table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;padding:6px 10px;background:#1A3A5C;color:#fff;font-size:10px;text-transform:uppercase}tr{border-bottom:1px solid #E2EBF4}tfoot td{font-weight:800;padding:10px;border-top:2px solid #1A3A5C}@media print{body{padding:15px}}</style></head><body><h1>SamorClean</h1><h2>Consumo de material por produto \u2014 " + labelMesP + "</h2><table><thead><tr><th>Produto</th><th>Quantidade</th><th style='text-align:right'>Custo</th></tr></thead><tbody>" + linhas + "</tbody><tfoot><tr><td>Total</td><td></td><td style='text-align:right'>" + fmt(totalMesP) + "</td></tr></tfoot></table><script>window.onload=function(){window.print();}<\/script></body></html>");
         win.document.close();
       }
       return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 16 }) },
@@ -13134,13 +12979,13 @@ function Stock(props) {
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 600, color: "#1A3A5C" } }, p.nome),
               /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 14, alignItems: "center" } },
                 /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#64748B" } }, Math.round(p.q * 100) / 100, " ", p.unidade),
-                /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C", minWidth: 70, textAlign: "right" } }, fmt(p.v), "\u20AC")
+                /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 800, color: "#1A3A5C", minWidth: 70, textAlign: "right" } }, fmt(p.v), "")
               )
             );
           })),
           /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "space-between", padding: "10px 12px", marginTop: 6, borderTop: "2px solid #E2EBF4", fontWeight: 800, color: "#1A3A5C" } },
             /* @__PURE__ */ React.createElement("span", null, "Total do m\xEAs"),
-            /* @__PURE__ */ React.createElement("span", null, fmt(totalMesP), "\u20AC")
+            /* @__PURE__ */ React.createElement("span", null, fmt(totalMesP), "")
           )
         )
       );
@@ -13177,7 +13022,7 @@ function Stock(props) {
           var uc = form.unidade_consumo || "unidade";
           if (pe <= 0) return "Preenche o pre\xE7o por unidade de compra.";
           if (uc === "unidade" || ct <= 1) return "Consome-se \xE0 unidade \u2014 custo por pedido: " + fmt(pe);
-          return "1 unidade de compra a " + fmt(pe) + "\u20AC traz " + ct + " " + uc + " \u2192 custo por " + uc + ": " + fmt(pe / ct) + "\u20AC (\xE9 este que conta no consumo)";
+          return "1 unidade de compra a " + fmt(pe) + " traz " + ct + " " + uc + " \u2192 custo por " + uc + ": " + fmt(pe / ct) + " (\xE9 este que conta no consumo)";
         })())
       ),
       /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10 } },
@@ -13286,7 +13131,7 @@ function Stock(props) {
       return /* @__PURE__ */ React.createElement("div", { key: p.id, style: Object.assign({}, card, { padding: 14, borderLeft: "3px solid " + cor }) },
         /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 700, fontSize: 14, color: "#1A3A5C", marginBottom: 2 } }, p.nome),
         /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: emBaixoP ? "#EF4444" : "#1A3A5C" } }, p.quantidade, " ", /* @__PURE__ */ React.createElement("span", { style: { fontSize: 12, color: "#94A3B8", fontWeight: 400 } }, p.unidade || "unidade")),
-        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", margin: "4px 0 10px" } }, p.preco_unitario > 0 ? fmt(p.preco_unitario) + "\u20AC/" + (p.unidade_consumo || p.unidade || "unidade") + " \u00B7 " : "", "m\xEDn. ", p.quantidade_minima, emBaixoP && /* @__PURE__ */ React.createElement("span", { style: { color: "#EF4444", fontWeight: 700, display: "block", marginTop: 2 } }, "\u26A0 Em baixo")),
+        /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#94A3B8", margin: "4px 0 10px" } }, p.preco_unitario > 0 ? fmt(p.preco_unitario) + "/" + (p.unidade_consumo || p.unidade || "unidade") + " \u00B7 " : "", "m\xEDn. ", p.quantidade_minima, emBaixoP && /* @__PURE__ */ React.createElement("span", { style: { color: "#EF4444", fontWeight: 700, display: "block", marginTop: 2 } }, "\u26A0 Em baixo")),
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, marginBottom: 6 } },
           /* @__PURE__ */ React.createElement("button", { onClick: function() { ajustarQtd(p, -1); }, style: Object.assign({}, btnO, { flex: 1, padding: "5px 0", fontSize: 15 }) }, "\u2212"),
           /* @__PURE__ */ React.createElement("button", { onClick: function() { ajustarQtd(p, 1); }, style: Object.assign({}, btnO, { flex: 1, padding: "5px 0", fontSize: 15 }) }, "+")
@@ -13663,7 +13508,7 @@ function Fornecedores() {
               /* @__PURE__ */ React.createElement("button", { onClick: function() { guardarPrecoProd(p); }, style: Object.assign({}, btnG, { fontSize: 11, padding: "5px 10px" }) }, "OK"),
               /* @__PURE__ */ React.createElement("button", { onClick: function() { setEditaPrecoId(null); }, style: Object.assign({}, btnX, { fontSize: 11, padding: "5px 8px" }) }, "\u2715")
             ) : /* @__PURE__ */ React.createElement("div", { onClick: function() { if (!inativo) { setEditaPrecoId(p.id); setPrecoEdit(p.preco_embalagem || p.preco_unitario || ""); } }, style: { textAlign: "right", cursor: inativo ? "default" : "pointer", minWidth: 90 } },
-              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "#1A3A5C" } }, fmt(parseFloat(p.preco_embalagem) || parseFloat(p.preco_unitario) || 0), "\u20AC"),
+              /* @__PURE__ */ React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: "#1A3A5C" } }, fmt(parseFloat(p.preco_embalagem) || parseFloat(p.preco_unitario) || 0), ""),
               /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#2E6DA4" } }, inativo ? "" : "editar pre\xE7o")
             ),
             /* @__PURE__ */ React.createElement("button", { onClick: function() { toggleActivoProd(p); }, style: Object.assign({}, inativo ? btnG : btnX, { fontSize: 10, padding: "5px 8px", whiteSpace: "nowrap" }) }, inativo ? "Reactivar" : "Descontinuar")
@@ -13830,7 +13675,7 @@ function Fornecedores() {
       setSel(f);
       setForm(Object.assign({}, f));
       setView("detail");
-    }, style: Object.assign({}, card, { marginBottom: 10, padding: 16, cursor: "pointer", borderLeft: "4px solid " + cor, display: "flex", alignItems: "center", gap: 14 }) }, /* @__PURE__ */ React.createElement("div", { style: { width: 44, height: 44, borderRadius: 10, background: cor + "22", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 } }, f.categoria === "Combust\xEDvel" ? "\u26FD" : f.categoria === "Produtos de Limpeza" ? "\u{1F9F4}" : f.categoria === "Contabilidade" ? "\u{1F4CA}" : f.categoria === "Seguros" ? "\u{1F6E1}" : f.categoria === "Rendas" ? "\u{1F3E2}" : f.categoria === "Telecomunica\xE7\xF5es" ? "\u{1F4F1}" : f.categoria === "Manuten\xE7\xE3o" ? "\u{1F527}" : f.categoria === "Fardamento" ? "\u{1F455}" : "\u{1F4E6}"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, f.nome), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, marginTop: 3 } }, /* @__PURE__ */ React.createElement("span", { style: { background: cor + "22", color: cor, borderRadius: 5, padding: "1px 7px", fontSize: 10, fontWeight: 700 } }, f.categoria), f.nif && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8" } }, "NIF: ", f.nif))), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right", flexShrink: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: "#EF4444" } }, fmt(fMes), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", fontWeight: 400 } }, "/m\xEAs")), fPorPagar > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#F59E0B", fontWeight: 700 } }, fmt(fPorPagar), "\u20AC por pagar"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8" } }, fDespesas.length, " lan\xE7amento", fDespesas.length !== 1 ? "s" : "")));
+    }, style: Object.assign({}, card, { marginBottom: 10, padding: 16, cursor: "pointer", borderLeft: "4px solid " + cor, display: "flex", alignItems: "center", gap: 14 }) }, /* @__PURE__ */ React.createElement("div", { style: { width: 44, height: 44, borderRadius: 10, background: cor + "22", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 } }, f.categoria === "Combust\xEDvel" ? "\u26FD" : f.categoria === "Produtos de Limpeza" ? "\u{1F9F4}" : f.categoria === "Contabilidade" ? "\u{1F4CA}" : f.categoria === "Seguros" ? "\u{1F6E1}" : f.categoria === "Rendas" ? "\u{1F3E2}" : f.categoria === "Telecomunica\xE7\xF5es" ? "\u{1F4F1}" : f.categoria === "Manuten\xE7\xE3o" ? "\u{1F527}" : f.categoria === "Fardamento" ? "\u{1F455}" : "\u{1F4E6}"), /* @__PURE__ */ React.createElement("div", { style: { flex: 1 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, f.nome), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, marginTop: 3 } }, /* @__PURE__ */ React.createElement("span", { style: { background: cor + "22", color: cor, borderRadius: 5, padding: "1px 7px", fontSize: 10, fontWeight: 700 } }, f.categoria), f.nif && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8" } }, "NIF: ", f.nif))), /* @__PURE__ */ React.createElement("div", { style: { textAlign: "right", flexShrink: 0 } }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 14, fontWeight: 800, color: "#EF4444" } }, fmt(fMes), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 10, color: "#94A3B8", fontWeight: 400 } }, "/m\xEAs")), fPorPagar > 0 && /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#F59E0B", fontWeight: 700 } }, fmt(fPorPagar), " por pagar"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 10, color: "#94A3B8" } }, fDespesas.length, " lan\xE7amento", fDespesas.length !== 1 ? "s" : "")));
   })));
 }
 function Recrutamento() {
@@ -14359,9 +14204,8 @@ function RelatorioMensal() {
     (funcs || []).forEach(function(f) {
       fm[f.id] = f;
     });
-    const totalCustos = (despesas || []).reduce(function(s, d) {
-      return s + d.valor;
-    }, 0);
+    const contaRel = finMes(ano + "-" + String(mes + 1).padStart(2, "0"), await finCarregar(ano + "-" + String(mes + 1).padStart(2, "0"), ano + "-" + String(mes + 1).padStart(2, "0")));
+    const totalCustos = contaRel.custos;
     const totalIVADedutivel = (despesas || []).reduce(function(s, d) {
       if (!d.iva_dedutivel) return s;
       const ivaTotal = d.valor * (d.iva_percentagem / 100) / (1 + d.iva_percentagem / 100);
@@ -14369,9 +14213,12 @@ function RelatorioMensal() {
     }, 0);
     const custosCat = {};
     (despesas || []).forEach(function(d) {
+      if (d.is_stock) return;
       const cat = d.categoria || "Outro";
-      custosCat[cat] = (custosCat[cat] || 0) + d.valor;
+      custosCat[cat] = (custosCat[cat] || 0) + (parseFloat(d.valor) || 0);
     });
+    if (contaRel.mo > 0) custosCat["M\xE3o de obra"] = contaRel.mo;
+    if (contaRel.material) custosCat["Material gasto"] = contaRel.material;
     function withIva(j) {
       const c = cm[j.client_id];
       const ivaT = j.iva_override || (c ? c.iva_type : "normal") || "normal";
@@ -14380,17 +14227,7 @@ function RelatorioMensal() {
     const completed = (servicos || []).filter(function(j) {
       return j.status === "completed" && cm[j.client_id];
     });
-    const fatTotal = completed.reduce(function(s, j) {
-      return s + withIva(j);
-    }, 0);
-    const fatTotalSemIva = completed.reduce(function(s, j) {
-      return s + (j.val || 0);
-    }, 0);
-    const recTotal = completed.filter(function(j) {
-      return j.paid;
-    }).reduce(function(s, j) {
-      return s + withIva(j);
-    }, 0);
+    const fatTotal = contaRel.fatComIva, fatTotalSemIva = contaRel.fatSemIva, recTotal = contaRel.recebido, faltaTotal = contaRel.falta;
     const kmTotal = completed.reduce(function(s, j) {
       const c = cm[j.client_id];
       return s + (c && c.km_armazem ? c.km_armazem * 2 : 0);
@@ -14402,7 +14239,7 @@ function RelatorioMensal() {
       return horasReais(j.t1, j.t2);
     }
     var totalHorasMes = completed.reduce(function(s, j) { return s + jobHoras(j) * ((j.team || []).length || 1); }, 0);
-    var totalDespesasComKm = totalCustos;
+    var totalDespesasComKm = contaRel.despesas + contaRel.material;
     var clientesOrcamento = {};
     clientes.forEach(function(c) {
       if (c.service === "Limpeza P\xF3s-Obra" || c.service === "Limpeza Profunda") clientesOrcamento[c.id] = true;
@@ -14466,7 +14303,7 @@ function RelatorioMensal() {
       var cPrincipal = cm[cid];
       if (cPrincipal && cPrincipal.tipo_faturacao === "mensal") {
         var ivaT = cPrincipal.iva_type || "normal";
-        var valorFixo = (parseFloat(cPrincipal.valor_visita) || 0) * proporcaoRel;   // avença ao dia de hoje (mesmo relógio da MO)
+        var valorFixo = contaRel.porCliente[cid] ? contaRel.porCliente[cid].semIva : 0;
         byClient[cid].fat = aplicaIva(valorFixo, ivaT);
         byClient[cid].fatSemIva = valorFixo;
       }
@@ -14541,7 +14378,7 @@ function RelatorioMensal() {
       return Object.assign({}, meta, { actual: actual, pct: pct });
     });
     const recrutStats = { total: (recrutamento || []).length, novos: (recrutamento || []).filter(function(r) { return r.estado === "novo"; }).length };
-    setData({ fatTotal, fatTotalSemIva, recTotal, custoKm, kmTotal, byClient, byEmp, cm, completed, monthAvs, monthPedidos, servicos: servicos || [], totalCustos, totalIVADedutivel, custosCat, despesas: despesas || [], cashCfg, saldoAtual, metasComProgresso, recrutStats });
+    setData({ fatTotal, fatTotalSemIva, recTotal, faltaTotal, custoKm, kmTotal, byClient, byEmp, cm, completed, monthAvs, monthPedidos, servicos: servicos || [], totalCustos, totalIVADedutivel, custosCat, despesas: despesas || [], cashCfg, saldoAtual, metasComProgresso, recrutStats });
     } catch (err) {
       alert("Erro ao gerar o relat\xF3rio: " + (err && err.message ? err.message : String(err)));
     } finally {
@@ -14550,7 +14387,7 @@ function RelatorioMensal() {
   }
   function exportPDF() {
     if (!data) return;
-    const { fatTotal, fatTotalSemIva, recTotal, custoKm, kmTotal, byClient, byEmp, cm, completed, monthAvs, monthPedidos, totalCustos, totalIVADedutivel, custosCat, despesas, cashCfg, saldoAtual, metasComProgresso, recrutStats } = data;
+    const { fatTotal, fatTotalSemIva, recTotal, faltaTotal, custoKm, kmTotal, byClient, byEmp, cm, completed, monthAvs, monthPedidos, totalCustos, totalIVADedutivel, custosCat, despesas, cashCfg, saldoAtual, metasComProgresso, recrutStats } = data;
     const mesLabel = MESES[mes] + " " + ano;
     const totalCustosReal = (totalCustos || 0);
     const margemBruta = fatTotalSemIva - totalCustosReal;
@@ -14623,12 +14460,12 @@ function RelatorioMensal() {
       <div class="kpi-card"><div class="kpi-label">Faturado s/ IVA</div><div class="kpi-value" style="color:#2E6DA4">${fatTotalSemIva.toFixed(2)}\u20AC</div></div>
       <div class="kpi-card"><div class="kpi-label">Faturado c/ IVA</div><div class="kpi-value" style="color:#0F766E">${fatTotal.toFixed(2)}\u20AC</div></div>
       <div class="kpi-card"><div class="kpi-label">Recebido</div><div class="kpi-value" style="color:#16A34A">${recTotal.toFixed(2)}\u20AC</div></div>
-      <div class="kpi-card"><div class="kpi-label">Por cobrar</div><div class="kpi-value" style="color:#EF4444">${(fatTotal - recTotal).toFixed(2)}\u20AC</div></div>
+      <div class="kpi-card"><div class="kpi-label">Por cobrar</div><div class="kpi-value" style="color:#EF4444">${faltaTotal.toFixed(2)}\u20AC</div></div>
     </div>
 
     <h2>Custos</h2>
     <div class="kpi3">
-      <div class="kpi-card"><div class="kpi-label">Total custos fornecedores</div><div class="kpi-value" style="color:#EF4444">${(totalCustos || 0).toFixed(2)}\u20AC</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total de custos</div><div class="kpi-value" style="color:#EF4444">${(totalCustos || 0).toFixed(2)}\u20AC</div></div>
       <div class="kpi-card"><div class="kpi-label">IVA dedut\xEDvel</div><div class="kpi-value" style="color:#16A34A">${(totalIVADedutivel || 0).toFixed(2)}\u20AC</div></div>
       <div class="kpi-card"><div class="kpi-label">Custo desloca\xE7\xE3o (est.)</div><div class="kpi-value" style="color:#F59E0B">${custoKm.toFixed(2)}\u20AC</div></div>
     </div>
@@ -14666,7 +14503,7 @@ function RelatorioMensal() {
     }).length}</div></div>
     </div>
 
-    ${cashCfg ? `<h2>Cash Flow</h2>
+    ${false ? `<h2>Cash Flow</h2>
     <div class="kpi3">
       <div class="kpi-card"><div class="kpi-label">Saldo actual</div><div class="kpi-value" style="color:${saldoAtual >= 0 ? "#16A34A" : "#EF4444"}">${saldoAtual.toFixed(2)}\u20AC</div></div>
       <div class="kpi-card"><div class="kpi-label">Saldo inicial</div><div class="kpi-value" style="color:#64748B">${cashCfg.saldo_inicial.toFixed(2)}\u20AC</div></div>
@@ -14700,7 +14537,7 @@ function RelatorioMensal() {
   }))), /* @__PURE__ */ React.createElement("button", { onClick: gerar, style: Object.assign({}, btnG, { padding: "10px 20px" }) }, loading ? "A gerar..." : "Gerar relat\xF3rio"), data && /* @__PURE__ */ React.createElement("button", { onClick: exportPDF, style: Object.assign({}, btnO, { padding: "10px 20px" }) }, "\u{1F4C4} Exportar PDF"))), data && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 20 } }, [
     { l: "Faturado (c/ IVA)", v: data.fatTotal.toFixed(2) + "\u20AC", c: "#2E6DA4" },
     { l: "Recebido", v: data.recTotal.toFixed(2) + "\u20AC", c: "#16A34A" },
-    { l: "Por cobrar", v: (data.fatTotal - data.recTotal).toFixed(2) + "\u20AC", c: "#EF4444" },
+    { l: "Por cobrar", v: data.faltaTotal.toFixed(2) + "\u20AC", c: "#EF4444" },
     { l: "Custo desloca\xE7\xE3o (est.)", v: data.custoKm.toFixed(2) + "\u20AC", c: "#F59E0B" }
   ].map(function(k) {
     return /* @__PURE__ */ React.createElement("div", { key: k.l, style: Object.assign({}, card, { marginBottom: 0, padding: 16 }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 4 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 20, fontWeight: 800, color: k.c } }, k.v));
@@ -15960,10 +15797,7 @@ function Manager(props) {
         const ivaT = j.iva_override || (cm[j.client_id] ? cm[j.client_id].iva_type : "normal") || "normal";
         return aplicaIva(j.val || 0, ivaT);
       }
-      const fat = monthJobs.reduce(function(s, j) { return s + withIva(j); }, 0);
-      const rec = monthJobs.filter(function(j) { return j.paid; }).reduce(function(s, j) { return s + withIva(j); }, 0);
-      setMonthFat(fat);
-      setMonthDivida(fat - rec);
+      finCarregar(mesAtualYM, mesAtualYM).then(function(x) { var c = finMes(mesAtualYM, x); setMonthFat(c.fatComIva); setMonthDivida(c.falta); });
       // Alertas quinzenal/mensal
       const recentJobs = results[8] || [];
       const lastJobByClient = {};
@@ -16164,6 +15998,9 @@ function Manager(props) {
     if (avisosAusenciaEquipa.length > 0) lembretes.push({ cor: "#DC2626", icon: "\uD83D\uDC64", txt: avisosAusenciaEquipa.length + (avisosAusenciaEquipa.length === 1 ? " colaborador marcado como ausente" : " colaboradores marcados como ausentes") + " num servi\xE7o \u2014 ver", go: function() { setShowAusenciaAvisos(true); } });
     if (avisosChecklistLalf.length > 0) lembretes.push({ cor: "#EA580C", icon: "\uD83E\uDDF9", txt: avisosChecklistLalf.length + (avisosChecklistLalf.length === 1 ? " servi\xE7o terminado com checklist incompleta" : " servi\xE7os terminados com checklist incompleta") + " \u2014 ver", go: function() { setShowChecklistAvisos(true); } });
     if (notasCk.length > 0) lembretes.push({ cor: "#2E6DA4", icon: "\uD83D\uDCDD", txt: notasCk.length + (notasCk.length === 1 ? " nota da equipa na checklist" : " notas da equipa na checklist") + " \u2014 decidir", go: function() { setShowNotasCk(true); } });
+    // Fatura-se ate dia 25: a 24 a app avisa, e so deixa de avisar quando se carrega em "Ja faturei".
+    var hojeF = new Date(), chaveFat = "faturacao-" + hojeF.getFullYear() + "-" + (hojeF.getMonth() + 1);
+    if (hojeF.getDate() >= 24 && alertasDispensados.indexOf(chaveFat) === -1) lembretes.unshift({ cor: "#2E6DA4", icon: "\uD83D\uDCC4", txt: "Faturar os clientes de " + hojeF.toLocaleDateString("pt-PT", { month: "long" }), go: function() { window.__finTab = "faturacao"; setView("finance"); }, feito: function() { dispensarAlerta(chaveFat); } });
     if (lembretes.length === 0) return null;
     return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { marginBottom: 20, borderLeft: "3px solid #F59E0B" }) },
       /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C", marginBottom: 10 } }, "\uD83D\uDD14 A precisar de ti"),
@@ -16171,6 +16008,7 @@ function Manager(props) {
         return /* @__PURE__ */ React.createElement("div", { key: i, onClick: l.go, style: { display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "#F8FAFC", borderRadius: 8, cursor: "pointer", borderLeft: "3px solid " + l.cor } },
           /* @__PURE__ */ React.createElement("span", { style: { fontSize: 16 } }, l.icon),
           /* @__PURE__ */ React.createElement("span", { style: { fontSize: 13, fontWeight: 600, color: "#334155", flex: 1 } }, l.txt),
+          l.feito && React.createElement("button", { onClick: function(ev) { ev.stopPropagation(); l.feito(); }, style: Object.assign({}, btnO, { fontSize: 12, padding: "5px 12px" }) }, "J\xE1 faturei"),
           /* @__PURE__ */ React.createElement("span", { style: { fontSize: 16, color: "#CBD5E1" } }, "\u203A")
         );
       }))
@@ -16376,36 +16214,15 @@ function Manager(props) {
     { l: "Servi\xE7os hoje", v: todayJobs.length, c: "#0F766E", go: function() {
       setView("routes");
     } },
-    { l: "Faturado (m\xEAs)", v: fmt(monthFat), c: "#7C3AED", go: function() {
+    { l: "Faturado (m\xEAs, c/ IVA)", v: fmt(monthFat), c: "#7C3AED", go: function() {
       setView("finance");
     } },
-    { l: "Em d\xEDvida", v: fmt(monthDivida), c: "#DC2626", go: function() {
+    { l: "Falta receber deste m\xEAs", v: fmt(monthDivida), c: "#DC2626", go: function() {
       setView("finance");
     } }
   ].map(function(k) {
     return /* @__PURE__ */ React.createElement("div", { key: k.l, onClick: k.go, style: Object.assign({}, card, { marginBottom: 0, padding: 18, borderTop: "3px solid " + k.c, cursor: "pointer" }) }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 11, color: "#64748B", fontWeight: 700, textTransform: "uppercase", marginBottom: 8 } }, k.l), /* @__PURE__ */ React.createElement("div", { style: { fontSize: 22, fontWeight: 900, color: k.c } }, k.v));
   })), /* @__PURE__ */ React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 } },
-    (function() {
-      var hoje = new Date();
-      var ano = hoje.getFullYear(), mes = hoje.getMonth();
-      var ultimoDia = new Date(ano, mes + 1, 0);
-      var d = new Date(ultimoDia);
-      while (d.getDay() !== 1) d.setDate(d.getDate() - 1);
-      var dataAviso = d;
-      var jaChegou = localDateStr(hoje) >= localDateStr(dataAviso);
-      var chaveAviso = "faturacao-" + ano + "-" + (mes + 1);
-      if (!jaChegou || alertasDispensados.indexOf(chaveAviso) !== -1) return null;
-      return /* @__PURE__ */ React.createElement("div", { style: Object.assign({}, card, { gridColumn: "1 / -1", background: "#EFF6FF", border: "1.5px solid #2E6DA4", position: "relative" }) },
-        /* @__PURE__ */ React.createElement("button", { onClick: function(ev) { ev.stopPropagation(); dispensarAlerta(chaveAviso); }, style: { position: "absolute", top: 10, right: 10, background: "none", border: "none", color: "#94A3B8", fontSize: 16, cursor: "pointer", padding: 4 } }, "\u2715"),
-        /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 12, cursor: "pointer" }, onClick: function() { setView("finance"); } },
-          /* @__PURE__ */ React.createElement("span", { style: { fontSize: 24 } }, "\uD83D\uDCC4"),
-          /* @__PURE__ */ React.createElement("div", null,
-            /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 800, fontSize: 14, color: "#1A3A5C" } }, "\xC9 altura de facturar os clientes de ", hoje.toLocaleDateString("pt-PT", { month: "long" }), "!"),
-            /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12, color: "#64748B" } }, "Vai ao Financeiro \u2192 Fatura\xE7\xE3o para ver o resumo e exportar o PDF.")
-          )
-        )
-      );
-    })(),
     (function() {
       if (faltasPorClassificar.length === 0) return null;
       var hoje = new Date();
